@@ -15,12 +15,13 @@
                 <input class="${properties.kcButtonClass!} ${properties.kcButtonPrimaryClass!} ${properties.kcButtonBlockClass!} ${properties.kcButtonLargeClass!}"
                        name="submit" id="kc-submit" type="submit" value="${msg("phoneOtpVerify")}" <#if !(codeUsable!true)>disabled</#if>/>
             </div>
+            <#assign viaWhatsapp = (channel!'sms') == 'whatsapp'>
             <p>
-                ${msg("phoneOtpNoCode")}
+                <#if viaWhatsapp>${msg("phoneOtpNoWhatsapp")}<#else>${msg("phoneOtpNoCode")}</#if>
                 <#if (resendAvailableInSeconds!0) gt 0>
-                    <span>${msg("phoneOtpResendIn", resendAvailableInSeconds?c)}</span>
+                    <span><#if viaWhatsapp>${msg("phoneOtpSendSmsIn", resendAvailableInSeconds?c)}<#else>${msg("phoneOtpResendIn", resendAvailableInSeconds?c)}</#if></span>
                 <#else>
-                    <button type="submit" name="resend" value="true" formnovalidate>${msg("phoneOtpClickToResend")}</button>
+                    <button type="submit" name="resend" value="true" formnovalidate><#if viaWhatsapp>${msg("phoneOtpSendSms")}<#else>${msg("phoneOtpClickToResend")}</#if></button>
                 </#if>
             </p>
             <p><button type="submit" name="back" value="true" formnovalidate>${msg("phoneOtpBackToLogin")}</button></p>
