@@ -63,6 +63,27 @@ class OtpConfigTest {
   }
 
   @Test
+  void whatsappLanguageDefaultsToMetaCodesPerLocale() {
+    OtpConfig config = new OtpConfig(Map.<String, String>of()::get);
+    assertEquals("en_US", config.whatsappTemplateLanguage("en"));
+    assertEquals("ar", config.whatsappTemplateLanguage("ar"));
+  }
+
+  @Test
+  void whatsappLanguageIsConfigurableAndValidated() {
+    OtpConfig config =
+        new OtpConfig(
+            Map.of(
+                    "OTP_PROVIDER", "cequens",
+                    "CEQUENS_ACCESS_TOKEN", "t",
+                    "CEQUENS_WHATSAPP_TEMPLATE_LANGUAGE_EN", "en_GB",
+                    "CEQUENS_WHATSAPP_TEMPLATE_LANGUAGE_AR", "Arabic")
+                ::get);
+    assertEquals("en_GB", config.whatsappTemplateLanguage("en"));
+    assertEquals(1, config.problems().size());
+  }
+
+  @Test
   void rejectsAnUnknownProvider() {
     assertFalse(new OtpConfig(Map.of("OTP_PROVIDER", "twilio")::get).problems().isEmpty());
   }

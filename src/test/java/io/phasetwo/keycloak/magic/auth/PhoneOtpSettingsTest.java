@@ -37,7 +37,7 @@ class PhoneOtpSettingsTest {
   void cooldownEscalatesAndTheLastValueRepeats() {
     PhoneOtpSettings s = PhoneOtpSettings.from(null);
     assertEquals(0, s.cooldownAfter(0));
-    assertEquals(30, s.cooldownAfter(1));
+    assertEquals(15, s.cooldownAfter(1));
     assertEquals(60, s.cooldownAfter(2));
     assertEquals(120, s.cooldownAfter(3));
     assertEquals(120, s.cooldownAfter(7));
@@ -53,7 +53,7 @@ class PhoneOtpSettingsTest {
                 PhoneOtpSettings.ALLOWED_COUNTRIES, "US",
                 PhoneOtpSettings.MAX_ATTEMPTS, "-1"));
     assertEquals(4, s.codeLength());
-    assertEquals(30, s.cooldownAfter(1));
+    assertEquals(15, s.cooldownAfter(1));
     assertEquals(2, s.allowedCountries().size());
     assertEquals(3, s.maxAttempts());
   }

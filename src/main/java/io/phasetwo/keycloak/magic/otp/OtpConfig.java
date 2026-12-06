@@ -3,6 +3,7 @@ package io.phasetwo.keycloak.magic.otp;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * OTP provider configuration from environment variables. The names match the parcelo-backend so one
@@ -14,6 +15,9 @@ public final class OtpConfig {
   public static final String PROVIDER_MOCK = "mock";
 
   private static final String WHATSAPP_TEMPLATE_PREFIX = "verify_";
+  private static final String DEFAULT_WHATSAPP_LANGUAGE_EN = "en_US";
+  private static final String DEFAULT_WHATSAPP_LANGUAGE_AR = "ar";
+  private static final Pattern META_LANGUAGE = Pattern.compile("^[a-z]{2,3}(_[A-Z]{2})?$");
   private static final String HTTPS_PREFIX = "https://";
 
   /** {@code mock} (default) or {@code cequens}. */
@@ -32,6 +36,8 @@ public final class OtpConfig {
   public final String cequensUserName;
   public final String cequensApiKey;
   public final String whatsappTemplateName;
+  public final String whatsappTemplateLanguageEn;
+  public final String whatsappTemplateLanguageAr;
   public final String smsTemplateCodeEn;
   public final String smsTemplateCodeAr;
   public final int timeoutMs;
@@ -47,6 +53,10 @@ public final class OtpConfig {
     this.cequensUserName = value(env, "CEQUENS_USERNAME", null);
     this.cequensApiKey = value(env, "CEQUENS_API_KEY", null);
     this.whatsappTemplateName = value(env, "CEQUENS_WHATSAPP_TEMPLATE_NAME", null);
+    this.whatsappTemplateLanguageEn =
+        value(env, "CEQUENS_WHATSAPP_TEMPLATE_LANGUAGE_EN", DEFAULT_WHATSAPP_LANGUAGE_EN);
+    this.whatsappTemplateLanguageAr =
+        value(env, "CEQUENS_WHATSAPP_TEMPLATE_LANGUAGE_AR", DEFAULT_WHATSAPP_LANGUAGE_AR);
     this.smsTemplateCodeEn = value(env, "CEQUENS_SMS_TEMPLATE_CODE_EN", null);
     this.smsTemplateCodeAr = value(env, "CEQUENS_SMS_TEMPLATE_CODE_AR", null);
     this.timeoutMs = intValue(env, "CEQUENS_TIMEOUT_MS", 8000);
@@ -67,6 +77,14 @@ public final class OtpConfig {
    */
   public boolean whatsappReady() {
     return !isCequens() || whatsappTemplateName != null;
+  }
+
+  /**
+   * Meta language code the WhatsApp template was approved in, for {@code locale}. Must match Meta
+   * exactly (English is usually {@code en_US}): Cequens answers a mismatch with a generic 500.
+   */
+  public String whatsappTemplateLanguage(String locale) {
+    return "ar".equals(locale) ? whatsappTemplateLanguageAr : whatsappTemplateLanguageEn;
   }
 
   /** SMS template for {@code locale}, or {@code null} to use the account default. */
@@ -92,6 +110,12 @@ public final class OtpConfig {
     if (whatsappTemplateName != null
         && !whatsappTemplateName.startsWith(WHATSAPP_TEMPLATE_PREFIX)) {
       problems.add("CEQUENS_WHATSAPP_TEMPLATE_NAME must start with 'verify_'");
+    }
+    if (!META_LANGUAGE.matcher(whatsappTemplateLanguageEn).matches()) {
+      problems.add("CEQUENS_WHATSAPP_TEMPLATE_LANGUAGE_EN must be a Meta code like en_US");
+    }
+    if (!META_LANGUAGE.matcher(whatsappTemplateLanguageAr).matches()) {
+      problems.add("CEQUENS_WHATSAPP_TEMPLATE_LANGUAGE_AR must be a Meta code like ar");
     }
     return problems;
   }

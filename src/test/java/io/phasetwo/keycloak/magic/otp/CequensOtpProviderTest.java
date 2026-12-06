@@ -213,6 +213,15 @@ class CequensOtpProviderTest {
   }
 
   @Test
+  void whatsappLanguageIsTheMetaCodeForTheLocale() throws Exception {
+    FakeTransport transport = new FakeTransport().then(200, signIn("t")).then(201, SEND_OK);
+
+    provider(transport).send(new OtpSendRequest("+966501234567", OtpChannel.WHATSAPP, "en", 4, 5));
+
+    assertTrue(transport.calls.get(1).body().contains("\"wabTemplateLanguage\":\"en_US\""));
+  }
+
+  @Test
   void smsBodyUsesTheLocaleTemplate() throws Exception {
     FakeTransport transport = new FakeTransport().then(200, signIn("t")).then(201, SEND_OK);
 

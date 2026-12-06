@@ -43,7 +43,9 @@ record PhoneOtpSettings(
   static final int MIN_CODE_LENGTH = 4;
   static final int MAX_CODE_LENGTH = 8;
   static final int DEFAULT_MAX_ATTEMPTS = 3;
-  static final String DEFAULT_RESEND_COOLDOWNS = "30,60,120";
+  // First wait is short: WhatsApp can't report a number that isn't on WhatsApp, and the resend
+  // (always SMS) is the way out.
+  static final String DEFAULT_RESEND_COOLDOWNS = "15,60,120";
   static final int DEFAULT_MAX_SENDS_PER_PHONE_HOUR = 3;
   static final int DEFAULT_MAX_SENDS_PER_PHONE_DAY = 5;
   static final String DEFAULT_ALLOWED_COUNTRIES = "EG,SA";
