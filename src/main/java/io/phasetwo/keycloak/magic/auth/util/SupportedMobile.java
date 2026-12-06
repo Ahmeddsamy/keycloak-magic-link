@@ -11,15 +11,17 @@ public final class SupportedMobile {
 
   /** A supported country. */
   public enum Country {
-    SA("966", Pattern.compile("^5\\d{8}$")),
-    EG("20", Pattern.compile("^1[0125]\\d{8}$"));
+    SA("966", Pattern.compile("^5\\d{8}$"), "5"),
+    EG("20", Pattern.compile("^1[0125]\\d{8}$"), "1");
 
     private final String dialCode;
     private final Pattern nationalPattern;
+    private final String nationalLeadingDigit;
 
-    Country(String dialCode, Pattern nationalPattern) {
+    Country(String dialCode, Pattern nationalPattern, String nationalLeadingDigit) {
       this.dialCode = dialCode;
       this.nationalPattern = nationalPattern;
+      this.nationalLeadingDigit = nationalLeadingDigit;
     }
 
     /** Dial code without the plus sign. */
@@ -95,6 +97,38 @@ public final class SupportedMobile {
     }
     // Typed with the country code but without "+" / "00" (966501234567).
     return matchInternational(value);
+  }
+
+  /**
+   * The country a (possibly half-typed) number belongs to, read from the number itself, or {@code
+   * null} while it is still ambiguous. Saudi and Egyptian mobiles never overlap, so the phone page
+   * needs no country picker: {@code 05…}/{@code 5…}/{@code 966…} → SA, {@code 01…}/{@code
+   * 1…}/{@code 20…} → EG, with or without {@code +}/{@code 00}. Mirrors {@code
+   * detectSupportedCountry} in {@code phone.ts}; validity is still {@link #normalize}.
+   */
+  public static Country detect(String raw) {
+    if (raw == null || raw.isEmpty()) return null;
+    String value = SEPARATORS.matcher(toAsciiDigits(raw)).replaceAll("");
+    boolean international = false;
+    if (value.startsWith("+")) {
+      value = value.substring(1);
+      international = true;
+    } else if (value.startsWith(INTERNATIONAL_PREFIX)) {
+      value = value.substring(INTERNATIONAL_PREFIX.length());
+      international = true;
+    }
+    if (!DIGITS.matcher(value).matches()) return null;
+
+    for (Country country : Country.values()) {
+      if (value.startsWith(country.dialCode)) return country;
+    }
+    if (international) return null;
+
+    String national = value.startsWith(TRUNK_PREFIX) ? value.substring(1) : value;
+    for (Country country : Country.values()) {
+      if (national.startsWith(country.nationalLeadingDigit)) return country;
+    }
+    return null;
   }
 
   /** Country of an already-normalized E.164 number, or {@code null}. */
