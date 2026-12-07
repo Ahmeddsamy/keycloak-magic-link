@@ -87,4 +87,32 @@ class OtpConfigTest {
   void rejectsAnUnknownProvider() {
     assertFalse(new OtpConfig(Map.of("OTP_PROVIDER", "twilio")::get).problems().isEmpty());
   }
+
+  @Test
+  void arabicUsesItsOwnTemplateWhenSetAndTheSharedOneOtherwise() {
+    OtpConfig shared =
+        new OtpConfig(Map.of("CEQUENS_WHATSAPP_TEMPLATE_NAME", "verify_code")::get);
+    assertEquals("verify_code", shared.whatsappTemplateName("ar"));
+
+    OtpConfig split =
+        new OtpConfig(
+            Map.of(
+                    "CEQUENS_WHATSAPP_TEMPLATE_NAME", "verify_code",
+                    "CEQUENS_WHATSAPP_TEMPLATE_NAME_AR", "verify_code_ar")
+                ::get);
+    assertEquals("verify_code_ar", split.whatsappTemplateName("ar"));
+    assertEquals("verify_code", split.whatsappTemplateName("en"));
+  }
+
+  @Test
+  void theArabicTemplateMustBeAVerifyTemplate() {
+    OtpConfig config =
+        new OtpConfig(
+            Map.of(
+                    "OTP_PROVIDER", "cequens",
+                    "CEQUENS_ACCESS_TOKEN", "t",
+                    "CEQUENS_WHATSAPP_TEMPLATE_NAME_AR", "code_ar")
+                ::get);
+    assertEquals(1, config.problems().size());
+  }
 }

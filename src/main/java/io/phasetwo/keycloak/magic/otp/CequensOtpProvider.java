@@ -89,7 +89,7 @@ public final class CequensOtpProvider implements OtpService {
     body.put("otpCodeLength", String.valueOf(request.codeLength()));
     body.put("otpCodeExpiry", String.valueOf(request.expiryMinutes()));
     if (request.channel() == OtpChannel.WHATSAPP) {
-      body.put("wabTemplateName", config.whatsappTemplateName);
+      body.put("wabTemplateName", config.whatsappTemplateName(request.locale()));
       body.put("wabTemplateLanguage", config.whatsappTemplateLanguage(request.locale()));
     } else {
       String template = config.smsTemplateCode(request.locale());

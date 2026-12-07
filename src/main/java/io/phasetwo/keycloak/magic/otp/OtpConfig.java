@@ -36,6 +36,9 @@ public final class OtpConfig {
   public final String cequensUserName;
   public final String cequensApiKey;
   public final String whatsappTemplateName;
+
+  /** Separate Arabic template; {@code null} to send {@link #whatsappTemplateName} in Arabic. */
+  public final String whatsappTemplateNameAr;
   public final String whatsappTemplateLanguageEn;
   public final String whatsappTemplateLanguageAr;
   public final String smsTemplateCodeEn;
@@ -53,6 +56,7 @@ public final class OtpConfig {
     this.cequensUserName = value(env, "CEQUENS_USERNAME", null);
     this.cequensApiKey = value(env, "CEQUENS_API_KEY", null);
     this.whatsappTemplateName = value(env, "CEQUENS_WHATSAPP_TEMPLATE_NAME", null);
+    this.whatsappTemplateNameAr = value(env, "CEQUENS_WHATSAPP_TEMPLATE_NAME_AR", null);
     this.whatsappTemplateLanguageEn =
         value(env, "CEQUENS_WHATSAPP_TEMPLATE_LANGUAGE_EN", DEFAULT_WHATSAPP_LANGUAGE_EN);
     this.whatsappTemplateLanguageAr =
@@ -77,6 +81,13 @@ public final class OtpConfig {
    */
   public boolean whatsappReady() {
     return !isCequens() || whatsappTemplateName != null;
+  }
+
+  /** WhatsApp template for {@code locale}: the Arabic one when set, otherwise the shared one. */
+  public String whatsappTemplateName(String locale) {
+    return "ar".equals(locale) && whatsappTemplateNameAr != null
+        ? whatsappTemplateNameAr
+        : whatsappTemplateName;
   }
 
   /**
@@ -110,6 +121,10 @@ public final class OtpConfig {
     if (whatsappTemplateName != null
         && !whatsappTemplateName.startsWith(WHATSAPP_TEMPLATE_PREFIX)) {
       problems.add("CEQUENS_WHATSAPP_TEMPLATE_NAME must start with 'verify_'");
+    }
+    if (whatsappTemplateNameAr != null
+        && !whatsappTemplateNameAr.startsWith(WHATSAPP_TEMPLATE_PREFIX)) {
+      problems.add("CEQUENS_WHATSAPP_TEMPLATE_NAME_AR must start with 'verify_'");
     }
     if (!META_LANGUAGE.matcher(whatsappTemplateLanguageEn).matches()) {
       problems.add("CEQUENS_WHATSAPP_TEMPLATE_LANGUAGE_EN must be a Meta code like en_US");
