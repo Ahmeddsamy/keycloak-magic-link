@@ -1,5 +1,5 @@
 {
-  "description": "Test vectors for normalizeSupportedMobile (SA + EG mobiles). Shared by the backend (TS), receiver (Dart) and Keycloak authenticator (Java). expected = normalized E.164, or null when rejected.",
+  "description": "Test vectors for normalizeSupportedMobile (SA + EG mobiles). Shared by the backend (TS), receiver (Dart) and Keycloak authenticator (Java). expected = normalized E.164, or null when rejected. detect = detectSupportedCountry: country read from a (possibly partial) number, or null while ambiguous.",
   "cases": [
     { "input": "+966501234567", "defaultCountry": null, "expected": "+966501234567", "note": "SA canonical" },
     { "input": "00966501234567", "defaultCountry": null, "expected": "+966501234567", "note": "SA 00 prefix" },
@@ -42,5 +42,33 @@
     { "input": "+", "defaultCountry": null, "expected": null, "note": "plus only" },
     { "input": "", "defaultCountry": null, "expected": null, "note": "empty" },
     { "input": "   ", "defaultCountry": "SA", "expected": null, "note": "whitespace only" }
+  ],
+  "detect": [
+    { "input": "", "expected": null, "note": "empty" },
+    { "input": "0", "expected": null, "note": "trunk 0 only: ambiguous" },
+    { "input": "05", "expected": "SA", "note": "SA local, partial" },
+    { "input": "0501234567", "expected": "SA", "note": "SA local" },
+    { "input": "5", "expected": "SA", "note": "SA national without trunk, partial" },
+    { "input": "501234567", "expected": "SA", "note": "SA national" },
+    { "input": "01", "expected": "EG", "note": "EG local, partial" },
+    { "input": "01012345678", "expected": "EG", "note": "EG local" },
+    { "input": "1012345678", "expected": "EG", "note": "EG national" },
+    { "input": "+", "expected": null, "note": "plus only" },
+    { "input": "+9", "expected": null, "note": "partial dial code" },
+    { "input": "+96", "expected": null, "note": "partial dial code" },
+    { "input": "+966", "expected": "SA", "note": "SA dial code" },
+    { "input": "+966 50 123 4567", "expected": "SA", "note": "SA international with spaces" },
+    { "input": "00966501234567", "expected": "SA", "note": "SA 00 prefix" },
+    { "input": "966501234567", "expected": "SA", "note": "SA dial code without plus" },
+    { "input": "+2", "expected": null, "note": "partial dial code" },
+    { "input": "+20", "expected": "EG", "note": "EG dial code" },
+    { "input": "+20 101 234 5678", "expected": "EG", "note": "EG international" },
+    { "input": "0020", "expected": "EG", "note": "EG 00 prefix, partial" },
+    { "input": "201012345678", "expected": "EG", "note": "EG dial code without plus" },
+    { "input": "٠٥٠١٢٣٤٥٦٧", "expected": "SA", "note": "Arabic-Indic digits" },
+    { "input": "۰۱۰۱۲۳۴۵۶۷۸", "expected": "EG", "note": "Extended Arabic-Indic digits" },
+    { "input": "+971501234567", "expected": null, "note": "other country" },
+    { "input": "07", "expected": null, "note": "not a SA/EG mobile prefix" },
+    { "input": "abc", "expected": null, "note": "letters" }
   ]
 }

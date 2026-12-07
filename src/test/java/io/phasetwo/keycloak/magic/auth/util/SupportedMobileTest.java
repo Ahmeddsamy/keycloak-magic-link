@@ -37,6 +37,35 @@ class SupportedMobileTest {
         SupportedMobile.normalize(input, SupportedMobile.Country.fromIso(defaultCountry)));
   }
 
+  static Stream<Arguments> detectVectors() {
+    return Fixtures.section("supported-mobile.json", "detect").stream()
+        .map(
+            c ->
+                Arguments.of(
+                    c.path("note").asText(),
+                    c.path("input").asText(),
+                    c.path("expected").isNull() ? null : c.path("expected").asText()));
+  }
+
+  @ParameterizedTest(name = "detect: {0}")
+  @MethodSource("detectVectors")
+  void detectsTheCountryFromTheNumber(String note, String input, String expected) {
+    SupportedMobile.Country detected = SupportedMobile.detect(input);
+    assertEquals(expected, detected == null ? null : detected.name());
+  }
+
+  @Test
+  void everyValidCaseNormalizesWithTheDetectedCountryAlone() {
+    for (JsonNode c : Fixtures.cases("supported-mobile.json")) {
+      if (c.path("expected").isNull()) continue;
+      String input = c.path("input").asText();
+      assertEquals(
+          c.path("expected").asText(),
+          SupportedMobile.normalize(input, SupportedMobile.detect(input)),
+          c.path("note").asText());
+    }
+  }
+
   @Test
   void fixtureIsNotEmpty() {
     assertFalse(Fixtures.cases("supported-mobile.json").isEmpty());

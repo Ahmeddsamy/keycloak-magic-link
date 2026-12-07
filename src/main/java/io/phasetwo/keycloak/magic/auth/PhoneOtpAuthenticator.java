@@ -129,7 +129,10 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   // ---------------------------------------------------------------------------
 
   private void submitPhone(AuthenticationFlowContext context, String countryIso, String raw) {
-    SupportedMobile.Country selected = SupportedMobile.Country.fromIso(countryIso);
+    // The number decides (SA and EG mobiles never overlap); the optional country field is only a
+    // fallback for older pages that still post one.
+    SupportedMobile.Country selected = SupportedMobile.detect(raw);
+    if (selected == null) selected = SupportedMobile.Country.fromIso(countryIso);
     if (selected == null || !settings.allowedCountries().contains(selected)) {
       selected = settings.defaultCountry();
     }
