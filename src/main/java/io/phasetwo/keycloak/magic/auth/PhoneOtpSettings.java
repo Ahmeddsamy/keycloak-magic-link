@@ -25,6 +25,8 @@ record PhoneOtpSettings(
     List<Integer> resendCooldownsSeconds,
     int maxSendsPerPhoneHour,
     int maxSendsPerPhoneDay,
+    int refusalsPerIpHour,
+    int refusalsPerIpDay,
     Set<SupportedMobile.Country> allowedCountries,
     SupportedMobile.Country defaultCountry) {
 
@@ -37,6 +39,8 @@ record PhoneOtpSettings(
   static final String RESEND_COOLDOWNS = "ext-phone-otp-resend-cooldowns";
   static final String MAX_SENDS_PER_PHONE_HOUR = "ext-phone-otp-max-sends-per-phone-hour";
   static final String MAX_SENDS_PER_PHONE_DAY = "ext-phone-otp-max-sends-per-phone-day";
+  static final String REFUSALS_PER_IP_HOUR = "ext-phone-otp-refusal-ip-per-hour";
+  static final String REFUSALS_PER_IP_DAY = "ext-phone-otp-refusal-ip-per-day";
   static final String ALLOWED_COUNTRIES = "ext-phone-otp-allowed-countries";
   static final String DEFAULT_COUNTRY = "ext-phone-otp-default-country";
 
@@ -50,6 +54,9 @@ record PhoneOtpSettings(
   static final String DEFAULT_RESEND_COOLDOWNS = "15,60,120";
   static final int DEFAULT_MAX_SENDS_PER_PHONE_HOUR = 3;
   static final int DEFAULT_MAX_SENDS_PER_PHONE_DAY = 5;
+  // Per-IP refusal caps are off unless configured: they need real client IPs (Keycloak's
+  // KC_PROXY_TRUSTED_ADDRESSES set to the proxy range), or one shared/spoofed IP breaks them.
+  static final int REFUSAL_IP_CAP_OFF = 0;
   static final String DEFAULT_ALLOWED_COUNTRIES = "EG,SA";
 
   static PhoneOtpSettings from(AuthenticatorConfigModel model) {
@@ -80,6 +87,8 @@ record PhoneOtpSettings(
         cooldowns(text(config, RESEND_COOLDOWNS, DEFAULT_RESEND_COOLDOWNS)),
         intValue(config, MAX_SENDS_PER_PHONE_HOUR, DEFAULT_MAX_SENDS_PER_PHONE_HOUR),
         intValue(config, MAX_SENDS_PER_PHONE_DAY, DEFAULT_MAX_SENDS_PER_PHONE_DAY),
+        intValue(config, REFUSALS_PER_IP_HOUR, REFUSAL_IP_CAP_OFF),
+        intValue(config, REFUSALS_PER_IP_DAY, REFUSAL_IP_CAP_OFF),
         allowed,
         defaultCountry);
   }
@@ -90,6 +99,11 @@ record PhoneOtpSettings(
   int cooldownAfter(int sendCount) {
     if (sendCount <= 0) return 0;
     return resendCooldownsSeconds.get(Math.min(sendCount, resendCooldownsSeconds.size()) - 1);
+  }
+
+  /** True when at least one per-IP refusal cap is configured. */
+  boolean refusalIpCapEnabled() {
+    return refusalsPerIpHour > 0 || refusalsPerIpDay > 0;
   }
 
   /** Allowed countries as ISO codes in a stable order, for the phone form. */

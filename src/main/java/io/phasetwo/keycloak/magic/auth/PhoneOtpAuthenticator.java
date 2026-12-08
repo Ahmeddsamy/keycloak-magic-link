@@ -47,8 +47,8 @@ import org.keycloak.sessions.AuthenticationSessionModel;
  *       phone in the app) is refused on the phone page, before any code is sent. This tells such a
  *       number apart from an unknown one — accepted so receivers get a clear answer and we don't
  *       pay for codes that can't sign anyone in. Refusals count against the number's send caps and
- *       a per-IP refusal cap, so the answer is not a free lookup. When several accounts share a
- *       number, the one holding the role signs in.
+ *       an optional per-IP refusal cap, so the answer is not a free lookup. When several accounts
+ *       share a number, the one holding the role signs in.
  *   <li>Per code: {@code max-attempts} tries, then the code is burned. Wrong codes go through
  *       {@code failureChallenge}, so realm brute-force protection counts them.
  *   <li>Per phone (any browser, any node): hourly/daily send caps in the cluster store.
@@ -94,11 +94,9 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   private static final String LOCALE_EN = "en";
   private static final int SECONDS_PER_MINUTE = 60;
 
-  // Refusals ("not registered as a delivery agent") per client IP. Beyond these, every number from
-  // that IP gets the rate-limit message, so probing which numbers belong to customers is slow.
-  static final int MAX_REFUSALS_PER_IP_HOUR = 10;
-  static final int MAX_REFUSALS_PER_IP_DAY = 30;
-  private static final String REFUSAL_IP_KEY_PREFIX = "refused-from:";
+  // Salt for the per-IP refusal counter key (with the realm id); the key is SHA-256 hashed by
+  // PhoneOtpSendLimits, so the store never holds an IP address.
+  private static final String REFUSAL_IP_KEY_SALT = "ext-phone-otp:refused-from:v1:";
 
   private PhoneOtpSettings settings = PhoneOtpSettings.from(null);
 
@@ -156,12 +154,15 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
       context.challenge(phoneForm(context, MSG_INVALID_PHONE, selected, raw));
       return;
     }
-    // An IP that already collected many refusals is slowed down for every number (answering only
-    // refused numbers with "rate limited" would itself tell them apart).
-    long ipWait = refusalLimits(context).retryAfterSeconds(refusalIpKey(context));
-    if (ipWait > 0) {
-      rateLimitedOnPhonePage(context, ipWait, selected, raw);
-      return;
+    // Optional (off by default): an IP that already collected many refusals is slowed down for
+    // every number (answering only refused numbers with "rate limited" would tell them apart).
+    String ipKey = refusalIpKey(context);
+    if (ipKey != null) {
+      long ipWait = refusalLimits(context).retryAfterSeconds(ipKey);
+      if (ipWait > 0) {
+        rateLimitedOnPhonePage(context, ipWait, selected, raw);
+        return;
+      }
     }
     // Decide before sending (no paid SMS/WhatsApp for an account that can't sign in here).
     UserModel existing = findUser(context, phone);
@@ -175,8 +176,8 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
 
   /**
    * "Not registered as a delivery agent". A refusal counts like a send against the number's
-   * hourly/daily caps and against the client IP's refusal caps, so the answer can't be used as a
-   * free, unthrottled lookup of customer numbers.
+   * hourly/daily caps (and, when configured, the client IP's refusal caps), so the answer can't be
+   * used as a free, unthrottled lookup of customer numbers.
    */
   private void refuse(
       AuthenticationFlowContext context,
@@ -191,7 +192,8 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
       return;
     }
     perNumber.recordSend(phone);
-    refusalLimits(context).recordSend(refusalIpKey(context));
+    String ipKey = refusalIpKey(context);
+    if (ipKey != null) refusalLimits(context).recordSend(ipKey);
     log.infof("ext-phone-otp: %s has no '%s' role", PhoneMasking.mask(phone), settings.role());
     context.getEvent().user(existing).error(Errors.NOT_ALLOWED);
     context.challenge(phoneForm(context, MSG_NOT_AGENT, selected, raw));
@@ -511,15 +513,22 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
     return new PhoneOtpSendLimits(
         new SingleUseCounterStore(context.getSession().singleUseObjects()),
         context.getRealm().getId(),
-        MAX_REFUSALS_PER_IP_HOUR,
-        MAX_REFUSALS_PER_IP_DAY,
+        // A cap of 0 means that window isn't limited.
+        settings.refusalsPerIpHour() > 0 ? settings.refusalsPerIpHour() : Integer.MAX_VALUE,
+        settings.refusalsPerIpDay() > 0 ? settings.refusalsPerIpDay() : Integer.MAX_VALUE,
         Time::currentTime);
   }
 
-  /** Counter key for the client IP (hashed by {@link PhoneOtpSendLimits}, never stored raw). */
-  private static String refusalIpKey(AuthenticationFlowContext context) {
+  /**
+   * Salted counter key for the client IP (hashed by {@link PhoneOtpSendLimits}, never stored raw),
+   * or {@code null} when the per-IP cap is off or the address is unknown: unknown addresses must
+   * never share one bucket.
+   */
+  private String refusalIpKey(AuthenticationFlowContext context) {
+    if (!settings.refusalIpCapEnabled()) return null;
     String ip = context.getConnection() == null ? null : context.getConnection().getRemoteAddr();
-    return REFUSAL_IP_KEY_PREFIX + (ip == null ? "unknown" : ip);
+    if (ip == null || ip.isBlank()) return null;
+    return REFUSAL_IP_KEY_SALT + context.getRealm().getId() + ":" + ip.trim();
   }
 
   /** Overridable for tests. */

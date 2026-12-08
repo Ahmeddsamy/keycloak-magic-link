@@ -56,7 +56,7 @@ class PhoneOtpAuthenticatorFlowTest {
 
   private static final String AGENT_PHONE_INPUT = "0501234567";
   private static final String AGENT_PHONE = "+966501234567";
-  private static final String IP = "203.0.113.7";
+  private static final int IP_CAP_PER_HOUR = 10;
 
   // ---------------------------------------------------------------------------
   // Fakes
@@ -151,6 +151,13 @@ class PhoneOtpAuthenticatorFlowTest {
 
   RealmModel realm;
   KeycloakSession session;
+
+  /** Authenticator config of the next requests (per-IP refusal caps off, as by default). */
+  final Map<String, String> configValues =
+      new HashMap<>(Map.of(CREATE_NONEXISTENT_USER_CONFIG_PROPERTY, "true"));
+
+  /** Client address of the next requests. */
+  String remoteAddr = "203.0.113.7";
 
   /** What the last request rendered / did. */
   final class Outcome {
@@ -300,10 +307,11 @@ class PhoneOtpAuthenticatorFlowTest {
                       return null;
                     }));
     AuthenticatorConfigModel config = new AuthenticatorConfigModel();
-    config.setConfig(Map.of(CREATE_NONEXISTENT_USER_CONFIG_PROPERTY, "true"));
+    config.setConfig(configValues);
     AuthenticationExecutionModel execution = new AuthenticationExecutionModel();
     execution.setId("execution-id");
-    ClientConnection connection = fake(ClientConnection.class, Map.of("getRemoteAddr", a -> IP));
+    ClientConnection connection =
+        fake(ClientConnection.class, Map.of("getRemoteAddr", a -> remoteAddr));
     EventBuilder events = new RecordingEvents();
 
     Map<String, Function<Object[], Object>> formAnswers = new HashMap<>();
@@ -468,22 +476,95 @@ class PhoneOtpAuthenticatorFlowTest {
     assertEquals(0, sends.get());
   }
 
-  @Test
-  void anIpThatCollectsManyRefusalsIsSlowedDownForEveryNumber() {
-    for (int i = 0; i < PhoneOtpAuthenticator.MAX_REFUSALS_PER_IP_HOUR; i++) {
-      String phone = String.format("+9665%08d", i);
-      new FakeUser("receiver-" + i, "r" + i + "@example.com", (long) i).phone(phone);
+  /** Refuses {@code count} different receiver numbers from the current address. */
+  void refuseReceivers(int count) {
+    for (int i = 0; i < count; i++) {
+      String phone = String.format("+9665%08d", users.size());
+      new FakeUser("receiver-" + users.size(), "r" + users.size() + "@example.com", (long) i)
+          .phone(phone);
       assertTrue(refusedAsNotAgent(submitPhone(phone)));
     }
-    // Next probe: even a real agent's number gets the same rate-limit answer from this IP, so
-    // the answer doesn't reveal whether the number belongs to a customer.
+  }
+
+  FakeUser agent() {
     FakeUser agent = new FakeUser("agent", "agent@example.com", 1L).phone(AGENT_PHONE);
     agent.roles.add(agentRole);
+    return agent;
+  }
+
+  @Test
+  void thePerIpRefusalCapIsOffByDefault() {
+    PhoneOtpSettings defaults = PhoneOtpSettings.from(null);
+    assertFalse(defaults.refusalIpCapEnabled());
+    assertEquals(0, defaults.refusalsPerIpHour());
+    assertEquals(0, defaults.refusalsPerIpDay());
+
+    // Behind a proxy every user may share one address: many refusals must not block agents.
+    refuseReceivers(IP_CAP_PER_HOUR * 4);
+    agent();
+
+    Outcome o = submitPhone(AGENT_PHONE_INPUT);
+
+    assertNull(o.pageError);
+    assertEquals(1, sends.get());
+    assertTrue(singleUse.keySet().stream().noneMatch(k -> k.contains("203.0.113.7")));
+  }
+
+  @Test
+  void whenConfiguredAnIpThatCollectsManyRefusalsIsSlowedDownForEveryNumber() {
+    configValues.put(PhoneOtpSettings.REFUSALS_PER_IP_HOUR, String.valueOf(IP_CAP_PER_HOUR));
+    refuseReceivers(IP_CAP_PER_HOUR);
+    // Next probe: even a real agent's number gets the same rate-limit answer from this IP, so
+    // the answer doesn't reveal whether the number belongs to a customer.
+    agent();
 
     Outcome o = submitPhone(AGENT_PHONE_INPUT);
 
     assertEquals(PhoneOtpAuthenticator.MSG_RATE_LIMITED, o.pageError);
     assertEquals(0, sends.get());
+
+    // Another address is not affected.
+    remoteAddr = "198.51.100.9";
+    assertNull(submitPhone(AGENT_PHONE_INPUT).pageError);
+    assertEquals(1, sends.get());
+  }
+
+  @Test
+  void whenConfiguredUnknownAddressesNeverShareABucket() {
+    configValues.put(PhoneOtpSettings.REFUSALS_PER_IP_HOUR, "2");
+    configValues.put(PhoneOtpSettings.REFUSALS_PER_IP_DAY, "2");
+    remoteAddr = null;
+    refuseReceivers(5);
+    remoteAddr = " ";
+    refuseReceivers(5);
+    agent();
+
+    Outcome o = submitPhone(AGENT_PHONE_INPUT);
+
+    assertNull(o.pageError);
+    assertEquals(1, sends.get());
+  }
+
+  @Test
+  void theIpCounterKeyIsSaltedAndHashed() {
+    configValues.put(PhoneOtpSettings.REFUSALS_PER_IP_HOUR, "5");
+    refuseReceivers(1);
+    // The number's counters + the IP's counters; none holds the address or a plain hash of it.
+    String plainHash = sha256("203.0.113.7");
+    assertTrue(singleUse.keySet().stream().noneMatch(k -> k.contains("203.0.113.7")));
+    assertTrue(singleUse.keySet().stream().noneMatch(k -> k.contains(plainHash)));
+    assertEquals(4, singleUse.size());
+  }
+
+  static String sha256(String value) {
+    try {
+      return java.util.HexFormat.of()
+          .formatHex(
+              java.security.MessageDigest.getInstance("SHA-256")
+                  .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   @Test

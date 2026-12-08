@@ -130,6 +130,19 @@ public class PhoneOtpAuthenticatorFactory implements AuthenticatorFactory {
             "Across browsers and nodes.",
             String.valueOf(PhoneOtpSettings.DEFAULT_MAX_SENDS_PER_PHONE_DAY)),
         property(
+            PhoneOtpSettings.REFUSALS_PER_IP_HOUR,
+            ProviderConfigProperty.STRING_TYPE,
+            "Non-agent refusals per IP per hour",
+            "0 = off. Only enable with real client IPs (KC_PROXY_TRUSTED_ADDRESSES set to the"
+                + " proxy range); past the cap every number from that IP is rate-limited.",
+            String.valueOf(PhoneOtpSettings.REFUSAL_IP_CAP_OFF)),
+        property(
+            PhoneOtpSettings.REFUSALS_PER_IP_DAY,
+            ProviderConfigProperty.STRING_TYPE,
+            "Non-agent refusals per IP per day",
+            "0 = off. Same requirement as the hourly cap.",
+            String.valueOf(PhoneOtpSettings.REFUSAL_IP_CAP_OFF)),
+        property(
             PhoneOtpSettings.ALLOWED_COUNTRIES,
             ProviderConfigProperty.STRING_TYPE,
             "Allowed countries",
