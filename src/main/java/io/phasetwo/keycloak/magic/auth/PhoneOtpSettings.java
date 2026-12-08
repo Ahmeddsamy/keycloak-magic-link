@@ -17,6 +17,7 @@ import org.keycloak.models.AuthenticatorConfigModel;
 record PhoneOtpSettings(
     boolean createUsers,
     String role,
+    boolean requireRole,
     OtpChannel primaryChannel,
     OtpChannel resendChannel,
     int codeLength,
@@ -28,6 +29,7 @@ record PhoneOtpSettings(
     SupportedMobile.Country defaultCountry) {
 
   static final String ROLE = "ext-phone-otp-role";
+  static final String REQUIRE_ROLE = "ext-phone-otp-require-role";
   static final String CHANNEL = "ext-phone-otp-channel";
   static final String RESEND_CHANNEL = "ext-phone-otp-resend-channel";
   static final String CODE_LENGTH = "ext-phone-otp-code-length";
@@ -69,6 +71,8 @@ record PhoneOtpSettings(
     return new PhoneOtpSettings(
         Boolean.parseBoolean(config.getOrDefault(CREATE_NONEXISTENT_USER_CONFIG_PROPERTY, "false")),
         text(config, ROLE, DEFAULT_ROLE),
+        // On unless explicitly turned off: an existing account must hold the role to sign in here.
+        !"false".equalsIgnoreCase(text(config, REQUIRE_ROLE, "true")),
         OtpChannel.fromConfig(config.get(CHANNEL), OtpChannel.WHATSAPP),
         OtpChannel.fromConfig(config.get(RESEND_CHANNEL), OtpChannel.SMS),
         codeLength,

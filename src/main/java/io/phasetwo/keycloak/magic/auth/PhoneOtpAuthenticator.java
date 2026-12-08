@@ -26,6 +26,7 @@ import org.keycloak.common.util.Time;
 import org.keycloak.events.Errors;
 import org.keycloak.events.EventType;
 import org.keycloak.forms.login.LoginFormsProvider;
+import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.FormMessage;
 import org.keycloak.sessions.AuthenticationSessionModel;
@@ -41,8 +42,11 @@ import org.keycloak.sessions.AuthenticationSessionModel;
  *
  * <ul>
  *   <li>Only Saudi/Egyptian mobiles (same rules as the backend and the app).
- *   <li>No user enumeration and no junk accounts: the phone page answers the same for every number,
- *       and a user is looked up / created only after the code passed.
+ *   <li>No junk accounts: a user is created only after the code passed.
+ *   <li>Agents only: an existing account without the configured role (e.g. a receiver who added a
+ *       phone in the app) is refused on the phone page, before any code is sent. This tells such a
+ *       number apart from an unknown one — accepted so receivers get a clear answer and we don't
+ *       pay for codes that can't sign anyone in.
  *   <li>Per code: {@code max-attempts} tries, then the code is burned. Wrong codes go through
  *       {@code failureChallenge}, so realm brute-force protection counts them.
  *   <li>Per phone (any browser, any node): hourly/daily send caps in the cluster store.
@@ -80,6 +84,7 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   static final String MSG_RESEND_TOO_SOON = "phoneOtpResendTooSoon";
   static final String MSG_PROVIDER_UNAVAILABLE = "phoneOtpProviderUnavailable";
   static final String MSG_LOGIN_FAILED = "phoneOtpLoginFailed";
+  static final String MSG_NOT_AGENT = "phoneOtpNotAgent";
 
   private static final String EVENT_DETAIL_CHANNEL = "otp_channel";
   private static final String EVENT_DETAIL_OUTCOME = "otp_outcome";
@@ -143,8 +148,28 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
       context.challenge(phoneForm(context, MSG_INVALID_PHONE, selected, raw));
       return;
     }
+    // Decide before sending (no paid SMS/WhatsApp for an account that can't sign in here).
+    UserModel existing = PhoneSupport.findByPhone(context.getSession(), context.getRealm(), phone);
+    if (isRefused(context, existing)) {
+      log.infof("ext-phone-otp: %s has no '%s' role", PhoneMasking.mask(phone), settings.role());
+      context.getEvent().user(existing).error(Errors.NOT_ALLOWED);
+      context.challenge(phoneForm(context, MSG_NOT_AGENT, selected, raw));
+      return;
+    }
     context.getAuthenticationSession().setAuthNote(NOTE_PHONE, phone);
     sendCode(context, phone, false);
+  }
+
+  /** An existing account without the configured role (e.g. a receiver) can't sign in here. */
+  private boolean isRefused(AuthenticationFlowContext context, UserModel existing) {
+    return refusesExistingUser(settings, context.getRealm(), existing);
+  }
+
+  static boolean refusesExistingUser(
+      PhoneOtpSettings settings, RealmModel realm, UserModel existing) {
+    return existing != null
+        && settings.requireRole()
+        && !PhoneSupport.hasRealmRole(realm, existing, settings.role());
   }
 
   // ---------------------------------------------------------------------------
@@ -296,6 +321,13 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
 
   private void completeLogin(AuthenticationFlowContext context, String phone) {
     UserModel user = PhoneSupport.findByPhone(context.getSession(), context.getRealm(), phone);
+    // Re-checked here: the number may have been given to a non-agent account after the code went.
+    if (isRefused(context, user)) {
+      clearNotes(context);
+      context.getEvent().user(user).error(Errors.NOT_ALLOWED);
+      context.challenge(phoneForm(context, MSG_NOT_AGENT, null, null));
+      return;
+    }
     if (user == null && settings.createUsers()) {
       user = PhoneSupport.create(context.getSession(), context.getRealm(), phone, settings.role());
     }

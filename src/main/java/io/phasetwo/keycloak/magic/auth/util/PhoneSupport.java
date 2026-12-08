@@ -53,6 +53,22 @@ public final class PhoneSupport {
     return user;
   }
 
+  /**
+   * True when {@code user} holds the realm role {@code roleName} (directly, through a composite or
+   * a group). A role that doesn't exist in the realm is held by nobody.
+   */
+  public static boolean hasRealmRole(RealmModel realm, UserModel user, String roleName) {
+    if (user == null || roleName == null || roleName.isBlank()) return false;
+    RoleModel role = realm.getRole(roleName);
+    if (role == null) {
+      log.warnf(
+          "ext-phone-otp: role '%s' not found in realm '%s'; existing users are refused",
+          roleName, realm.getName());
+      return false;
+    }
+    return user.hasRole(role);
+  }
+
   /** Marks the phone verified (and sets it if the account had none). */
   public static void markVerified(UserModel user, String phone) {
     if (user.getFirstAttribute(PHONE_NUMBER_ATTRIBUTE) == null) {

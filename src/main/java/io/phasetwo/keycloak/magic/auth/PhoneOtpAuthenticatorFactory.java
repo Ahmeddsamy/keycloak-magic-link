@@ -86,6 +86,13 @@ public class PhoneOtpAuthenticatorFactory implements AuthenticatorFactory {
             "Created-user role",
             "Realm role granted to a newly created user.",
             PhoneOtpSettings.DEFAULT_ROLE),
+        property(
+            PhoneOtpSettings.REQUIRE_ROLE,
+            ProviderConfigProperty.BOOLEAN_TYPE,
+            "Existing users need the role",
+            "An existing account without the role above (e.g. a receiver who added a phone) is"
+                + " refused before any code is sent.",
+            "true"),
         list(
             PhoneOtpSettings.CHANNEL,
             "Primary channel",
