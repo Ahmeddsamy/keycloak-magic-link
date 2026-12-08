@@ -1,5 +1,8 @@
 package io.phasetwo.keycloak.magic.auth.util;
 
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import lombok.extern.jbosslog.JBossLog;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
@@ -22,13 +25,47 @@ public final class PhoneSupport {
 
   /** Finds a user whose username or {@code phoneNumber} attribute equals {@code phone}. */
   public static UserModel findByPhone(KeycloakSession session, RealmModel realm, String phone) {
+    return findForSignIn(session, realm, phone, null);
+  }
+
+  /**
+   * The account that signs in with {@code phone}. Candidates in a fixed order: the username match,
+   * then {@code phoneNumber} attribute matches by creation time (then id). With {@code
+   * requiredRole} set, the first candidate holding that realm role wins, so a receiver who shares
+   * the number with an agent never shadows the agent; when none holds it, the first candidate is
+   * returned (and is refused by the caller). {@code null} when no account has the number.
+   */
+  public static UserModel findForSignIn(
+      KeycloakSession session, RealmModel realm, String phone, String requiredRole) {
+    List<UserModel> candidates = candidates(session, realm, phone);
+    if (candidates.isEmpty()) return null;
+    if (requiredRole != null && !requiredRole.isBlank()) {
+      RoleModel role = realmRole(realm, requiredRole);
+      if (role != null) {
+        for (UserModel candidate : candidates) {
+          if (candidate.hasRole(role)) return candidate;
+        }
+      }
+    }
+    return candidates.get(0);
+  }
+
+  private static List<UserModel> candidates(
+      KeycloakSession session, RealmModel realm, String phone) {
+    List<UserModel> result = new ArrayList<>();
     UserModel byUsername = session.users().getUserByUsername(realm, phone);
-    if (byUsername != null) return byUsername;
-    return session
+    if (byUsername != null) result.add(byUsername);
+    session
         .users()
         .searchForUserByUserAttributeStream(realm, PHONE_NUMBER_ATTRIBUTE, phone)
-        .findFirst()
-        .orElse(null);
+        .filter(u -> byUsername == null || !u.getId().equals(byUsername.getId()))
+        .sorted(
+            Comparator.comparing(
+                    UserModel::getCreatedTimestamp,
+                    Comparator.nullsLast(Comparator.<Long>naturalOrder()))
+                .thenComparing(UserModel::getId, Comparator.nullsLast(Comparator.naturalOrder())))
+        .forEach(result::add);
+    return result;
   }
 
   /**
@@ -59,14 +96,18 @@ public final class PhoneSupport {
    */
   public static boolean hasRealmRole(RealmModel realm, UserModel user, String roleName) {
     if (user == null || roleName == null || roleName.isBlank()) return false;
+    RoleModel role = realmRole(realm, roleName);
+    return role != null && user.hasRole(role);
+  }
+
+  private static RoleModel realmRole(RealmModel realm, String roleName) {
     RoleModel role = realm.getRole(roleName);
     if (role == null) {
       log.warnf(
           "ext-phone-otp: role '%s' not found in realm '%s'; existing users are refused",
           roleName, realm.getName());
-      return false;
     }
-    return user.hasRole(role);
+    return role;
   }
 
   /** Marks the phone verified (and sets it if the account had none). */
