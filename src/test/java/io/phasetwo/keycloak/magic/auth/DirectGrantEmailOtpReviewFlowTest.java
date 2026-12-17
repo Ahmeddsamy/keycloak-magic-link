@@ -14,10 +14,18 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.keycloak.authentication.AuthenticationFlowContext;
+import org.keycloak.authentication.authenticators.browser.AbstractUsernameFormAuthenticator;
 import org.keycloak.events.EventBuilder;
 import org.keycloak.http.HttpRequest;
 import org.keycloak.models.AuthenticatorConfigModel;
@@ -28,11 +36,14 @@ import org.keycloak.models.SingleUseObjectProvider;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.UserProvider;
 import org.keycloak.representations.idm.OAuth2ErrorRepresentation;
+import org.keycloak.services.managers.BruteForceProtector;
+import org.keycloak.sessions.AuthenticationSessionModel;
 
 /**
  * App-store review accounts in the direct grant email OTP step: listed emails get no email and
- * accept only the fixed code, with the normal attempt limit; everyone else is unchanged.
- * Collaborators are JDK proxies (no mocking library), like the phone OTP tests.
+ * accept only the fixed code, with a bounded number of guesses that a new request cannot reset;
+ * everyone else is unchanged. Collaborators are JDK proxies (no mocking library), like the phone
+ * OTP tests.
  */
 class DirectGrantEmailOtpReviewFlowTest {
 
@@ -40,23 +51,26 @@ class DirectGrantEmailOtpReviewFlowTest {
   private static final String REVIEW_CODE = "246810";
   private static final String OTHER_EMAIL = "someone@example.com";
 
-  final Map<String, UserModel> users = new HashMap<>();
-  final Map<String, Map<String, String>> singleUse = new HashMap<>();
-  final List<String> emailedCodes = new ArrayList<>();
-  final Map<String, String> configValues = new HashMap<>();
+  final Map<String, UserModel> users = new ConcurrentHashMap<>();
+  final Map<String, Map<String, String>> singleUse = new ConcurrentHashMap<>();
+  final List<String> emailedCodes = new CopyOnWriteArrayList<>();
+  final Map<String, String> configValues = new ConcurrentHashMap<>();
+
+  /** Realm brute-force protection: on, and whether the user is currently locked out. */
+  volatile boolean bruteForceLocked;
 
   RealmModel realm;
   KeycloakSession session;
+  BruteForceProtector protector;
 
-  final class Outcome {
+  static final class Outcome {
     String oauthError;
     boolean succeeded;
     boolean failed;
     String eventError;
     final Map<String, String> eventDetails = new HashMap<>();
+    final Map<String, String> authNotes = new HashMap<>();
   }
-
-  Outcome last;
 
   final class TestAuthenticator extends DirectGrantEmailOtpAuthenticator {
     @Override
@@ -69,7 +83,7 @@ class DirectGrantEmailOtpReviewFlowTest {
   final DirectGrantEmailOtpAuthenticator authenticator = new TestAuthenticator();
 
   UserModel newUser(String username) {
-    Map<String, Object> state = new HashMap<>();
+    Map<String, Object> state = new ConcurrentHashMap<>();
     state.put("email", username);
     Map<String, Function<Object[], Object>> answers = new HashMap<>();
     answers.put("getId", a -> "id-" + username);
@@ -84,7 +98,19 @@ class DirectGrantEmailOtpReviewFlowTest {
 
   @BeforeEach
   void setUp() {
-    realm = fake(RealmModel.class, Map.of("getId", a -> "realm-id", "getName", a -> "parcelo"));
+    realm =
+        fake(
+            RealmModel.class,
+            Map.of(
+                "getId", a -> "realm-id",
+                "getName", a -> "parcelo",
+                "isBruteForceProtected", a -> true));
+    protector =
+        fake(
+            BruteForceProtector.class,
+            Map.of(
+                "isTemporarilyDisabled", a -> bruteForceLocked,
+                "isPermanentlyLockedOut", a -> false));
     UserProvider userProvider =
         fake(
             UserProvider.class,
@@ -97,6 +123,8 @@ class DirectGrantEmailOtpReviewFlowTest {
             Map.of(
                 "get", a -> singleUse.get((String) a[0]),
                 "remove", a -> singleUse.remove((String) a[0]),
+                "contains", a -> singleUse.containsKey((String) a[0]),
+                "putIfAbsent", a -> singleUse.putIfAbsent((String) a[0], Map.of()) == null,
                 "put",
                     a -> {
                       @SuppressWarnings("unchecked")
@@ -119,8 +147,11 @@ class DirectGrantEmailOtpReviewFlowTest {
   }
 
   final class RecordingEvents extends EventBuilder {
-    RecordingEvents() {
+    final Outcome outcome;
+
+    RecordingEvents(Outcome outcome) {
       super(realm, session);
+      this.outcome = outcome;
     }
 
     @Override
@@ -130,7 +161,7 @@ class DirectGrantEmailOtpReviewFlowTest {
 
     @Override
     public EventBuilder detail(String key, String value) {
-      last.eventDetails.put(key, value);
+      outcome.eventDetails.put(key, value);
       return this;
     }
 
@@ -141,22 +172,33 @@ class DirectGrantEmailOtpReviewFlowTest {
 
     @Override
     public void error(String error) {
-      last.eventError = error;
+      outcome.eventError = error;
     }
 
     @Override
     public void success() {}
   }
 
+  /** One token-endpoint request; each has its own authentication session, as in Keycloak. */
   Outcome token(String username, String otp) {
-    last = new Outcome();
+    Outcome outcome = new Outcome();
     MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
     params.putSingle(DirectGrantEmailOtpAuthenticator.FORM_PARAM_USERNAME, username);
     if (otp != null) params.putSingle(DirectGrantEmailOtpAuthenticator.FORM_PARAM_OTP_CODE, otp);
     HttpRequest request = fake(HttpRequest.class, Map.of("getDecodedFormParameters", a -> params));
     AuthenticatorConfigModel config = new AuthenticatorConfigModel();
-    config.setConfig(configValues);
-    EventBuilder events = new RecordingEvents();
+    config.setConfig(new HashMap<>(configValues));
+    EventBuilder events = new RecordingEvents(outcome);
+    AuthenticationSessionModel authSession =
+        fake(
+            AuthenticationSessionModel.class,
+            Map.of(
+                "getAuthNote", a -> outcome.authNotes.get((String) a[0]),
+                "setAuthNote",
+                    a -> {
+                      outcome.authNotes.put((String) a[0], (String) a[1]);
+                      return null;
+                    }));
 
     Map<String, Function<Object[], Object>> answers = new HashMap<>();
     answers.put("getAuthenticatorConfig", a -> config);
@@ -165,33 +207,39 @@ class DirectGrantEmailOtpReviewFlowTest {
     answers.put("getRealm", a -> realm);
     answers.put("getEvent", a -> events);
     answers.put("newEvent", a -> events);
+    answers.put("getAuthenticationSession", a -> authSession);
+    answers.put("getProtector", a -> protector);
     answers.put("setUser", a -> null);
     answers.put(
         "challenge",
         a -> {
-          last.oauthError = error((Response) a[0]);
+          outcome.oauthError = error((Response) a[0]);
           return null;
         });
     answers.put(
         "failure",
         a -> {
-          last.failed = true;
-          last.oauthError = error((Response) a[1]);
+          outcome.failed = true;
+          outcome.oauthError = error((Response) a[1]);
           return null;
         });
     answers.put(
         "success",
         a -> {
-          last.succeeded = true;
+          outcome.succeeded = true;
           return null;
         });
     authenticator.authenticate(fake(AuthenticationFlowContext.class, answers));
-    return last;
+    return outcome;
   }
 
   static String error(Response response) {
     return ((OAuth2ErrorRepresentation) response.getEntity()).getError();
   }
+
+  // ---------------------------------------------------------------------------
+  // Listed vs unlisted, config
+  // ---------------------------------------------------------------------------
 
   @Test
   void listedEmailGetsNoEmailAndSignsInWithTheFixedCode() {
@@ -206,7 +254,7 @@ class DirectGrantEmailOtpReviewFlowTest {
     assertTrue(login.succeeded);
     assertEquals(
         "true", login.eventDetails.get(DirectGrantReviewAccount.EVENT_DETAIL_REVIEW_ACCOUNT));
-    assertTrue(singleUse.isEmpty(), "code consumed");
+    assertTrue(singleUse.isEmpty(), "pending entry and attempt slots cleared");
   }
 
   @Test
@@ -227,21 +275,19 @@ class DirectGrantEmailOtpReviewFlowTest {
   }
 
   @Test
-  void wrongCodesCountTowardsTheAttemptLimit() {
-    configValues.put(DirectGrantEmailOtpAuthenticator.CONFIG_OTP_MAX_ATTEMPTS, "2");
+  void thePendingEntryHoldsNoCode() {
     token(REVIEW_EMAIL, null);
+    assertFalse(singleUse.isEmpty());
+    singleUse.values().forEach(notes -> assertFalse(notes.containsValue(REVIEW_CODE)));
+  }
 
-    assertEquals(
-        DirectGrantEmailOtpAuthenticator.ERROR_INVALID_OTP,
-        token(REVIEW_EMAIL, "000000").oauthError);
-    // Requesting again must not reset the attempt count.
+  @Test
+  void clearingTheConfigTakesEffectForAPendingRequest() {
     token(REVIEW_EMAIL, null);
-    assertEquals(
-        DirectGrantEmailOtpAuthenticator.ERROR_INVALID_OTP,
-        token(REVIEW_EMAIL, "111111").oauthError);
-    Outcome locked = token(REVIEW_EMAIL, REVIEW_CODE);
-    assertFalse(locked.succeeded);
-    assertEquals(DirectGrantEmailOtpAuthenticator.ERROR_OTP_MAX_ATTEMPTS, locked.oauthError);
+    configValues.remove(DirectGrantReviewAccount.CONFIG_REVIEW_CODE);
+    Outcome o = token(REVIEW_EMAIL, REVIEW_CODE);
+    assertFalse(o.succeeded);
+    assertEquals(DirectGrantEmailOtpAuthenticator.ERROR_INVALID_OTP, o.oauthError);
   }
 
   @Test
@@ -257,6 +303,7 @@ class DirectGrantEmailOtpReviewFlowTest {
     assertEquals(DirectGrantEmailOtpAuthenticator.ERROR_OTP_SENT, request.oauthError);
     assertEquals(1, emailedCodes.size());
     assertNull(request.eventDetails.get(DirectGrantReviewAccount.EVENT_DETAIL_REVIEW_ACCOUNT));
+    assertNull(request.authNotes.get(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME));
 
     String sent = emailedCodes.get(0);
     if (!sent.equals(REVIEW_CODE)) {
@@ -287,5 +334,98 @@ class DirectGrantEmailOtpReviewFlowTest {
     assertTrue(o.failed);
     assertEquals("invalid_grant", o.oauthError);
     assertTrue(singleUse.isEmpty());
+  }
+
+  // ---------------------------------------------------------------------------
+  // Brute force
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void wrongCodesCountTowardsTheAttemptLimit() {
+    configValues.put(DirectGrantEmailOtpAuthenticator.CONFIG_OTP_MAX_ATTEMPTS, "2");
+    token(REVIEW_EMAIL, null);
+
+    assertEquals(
+        DirectGrantEmailOtpAuthenticator.ERROR_INVALID_OTP,
+        token(REVIEW_EMAIL, "000000").oauthError);
+    token(REVIEW_EMAIL, null); // asking again must not reset the count
+    assertEquals(
+        DirectGrantEmailOtpAuthenticator.ERROR_INVALID_OTP,
+        token(REVIEW_EMAIL, "111111").oauthError);
+    Outcome locked = token(REVIEW_EMAIL, REVIEW_CODE);
+    assertFalse(locked.succeeded);
+    assertEquals(DirectGrantEmailOtpAuthenticator.ERROR_OTP_MAX_ATTEMPTS, locked.oauthError);
+  }
+
+  @Test
+  void afterMaxAttemptsANewRequestDoesNotUnlock() {
+    configValues.put(DirectGrantEmailOtpAuthenticator.CONFIG_OTP_MAX_ATTEMPTS, "2");
+    token(REVIEW_EMAIL, null);
+    token(REVIEW_EMAIL, "000000");
+    token(REVIEW_EMAIL, "111111");
+    assertEquals(
+        DirectGrantEmailOtpAuthenticator.ERROR_OTP_MAX_ATTEMPTS,
+        token(REVIEW_EMAIL, "222222").oauthError);
+
+    // The pending entry going away (expiry / new request) must not free the attempt slots.
+    singleUse.keySet().removeIf(k -> !k.contains(".review-attempt."));
+    assertEquals(
+        DirectGrantEmailOtpAuthenticator.ERROR_OTP_SENT, token(REVIEW_EMAIL, null).oauthError);
+    Outcome stillLocked = token(REVIEW_EMAIL, REVIEW_CODE);
+    assertFalse(stillLocked.succeeded);
+    assertEquals(DirectGrantEmailOtpAuthenticator.ERROR_OTP_MAX_ATTEMPTS, stillLocked.oauthError);
+  }
+
+  @Test
+  void parallelGuessesGetAtMostMaxAttempts() throws Exception {
+    int maxAttempts = 3;
+    int threads = 32;
+    configValues.put(
+        DirectGrantEmailOtpAuthenticator.CONFIG_OTP_MAX_ATTEMPTS, Integer.toString(maxAttempts));
+    token(REVIEW_EMAIL, null);
+
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    CountDownLatch start = new CountDownLatch(1);
+    List<Future<Outcome>> results = new ArrayList<>();
+    for (int i = 0; i < threads; i++) {
+      String guess = String.format("%06d", i);
+      results.add(
+          pool.submit(
+              () -> {
+                start.await();
+                return token(REVIEW_EMAIL, guess);
+              }));
+    }
+    start.countDown();
+    int evaluated = 0;
+    for (Future<Outcome> result : results) {
+      if (DirectGrantEmailOtpAuthenticator.ERROR_INVALID_OTP.equals(result.get().oauthError)) {
+        evaluated++;
+      }
+    }
+    pool.shutdown();
+    assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+    assertEquals(maxAttempts, evaluated, "only max-attempts guesses are ever compared");
+    assertFalse(token(REVIEW_EMAIL, REVIEW_CODE).succeeded);
+  }
+
+  @Test
+  void reviewFailuresNameTheUserForRealmBruteForceProtection() {
+    Outcome request = token(REVIEW_EMAIL, null);
+    assertEquals(
+        REVIEW_EMAIL, request.authNotes.get(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME));
+    Outcome wrong = token(REVIEW_EMAIL, "000000");
+    assertTrue(wrong.failed);
+    assertEquals(
+        REVIEW_EMAIL, wrong.authNotes.get(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME));
+  }
+
+  @Test
+  void aRealmBruteForceLockoutRefusesEvenTheFixedCode() {
+    token(REVIEW_EMAIL, null);
+    bruteForceLocked = true;
+    Outcome o = token(REVIEW_EMAIL, REVIEW_CODE);
+    assertFalse(o.succeeded);
+    assertEquals("invalid_grant", o.oauthError);
   }
 }

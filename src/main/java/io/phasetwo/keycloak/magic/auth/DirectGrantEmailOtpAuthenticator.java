@@ -16,6 +16,7 @@ import lombok.extern.jbosslog.JBossLog;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.AuthenticationFlowError;
 import org.keycloak.authentication.Authenticator;
+import org.keycloak.authentication.authenticators.browser.AbstractUsernameFormAuthenticator;
 import org.keycloak.authentication.authenticators.util.AuthenticatorUtils;
 import org.keycloak.common.util.SecretGenerator;
 import org.keycloak.common.util.Time;
@@ -50,8 +51,9 @@ import org.keycloak.representations.idm.OAuth2ErrorRepresentation;
  *
  * <p>App-store review accounts ({@link DirectGrantReviewAccount}): for emails listed in {@code
  * ext-direct-grant-otp-review-emails} no email is sent, no resend cooldown applies, and only the
- * fixed {@code ext-direct-grant-otp-review-code} is accepted. Attempts are counted and the code is
- * invalidated after the configured maximum exactly as for an emailed code.
+ * fixed {@code ext-direct-grant-otp-review-code} is accepted. Guesses are limited to {@code
+ * max-attempts} per {@link #REVIEW_ATTEMPT_WINDOW_SECONDS} (atomic slots a new request cannot
+ * reset), and failures count towards the realm's brute-force protection.
  */
 @JBossLog
 public class DirectGrantEmailOtpAuthenticator implements Authenticator {
@@ -84,6 +86,16 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
   private static final String NOTE_CODE = "code";
   private static final String NOTE_ATTEMPTS = "attempts";
   private static final String NOTE_CREATED_AT = "createdAt";
+
+  /** Marks a pending entry as a review-account request; it holds no code. */
+  private static final String NOTE_REVIEW = "review";
+
+  /**
+   * How long a used review-account attempt slot is kept. Slots are reserved atomically, one per
+   * guess, and outlive the pending entry, so asking for a code again never frees them: a review
+   * account gets at most {@code max-attempts} guesses per this window.
+   */
+  static final int REVIEW_ATTEMPT_WINDOW_SECONDS = 3600;
 
   @Override
   public void authenticate(AuthenticationFlowContext context) {
@@ -154,32 +166,39 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
     boolean reviewLogin = review.isReviewEmail(user.getEmail());
     if (reviewLogin) {
       context.getEvent().detail(DirectGrantReviewAccount.EVENT_DETAIL_REVIEW_ACCOUNT, "true");
+      // Lets Keycloak's realm brute-force protection count this step's failures: on a failed
+      // execution AuthenticationProcessor.logFailure() looks the user up from this note (the
+      // authenticated user is only set on success). The lockout is then enforced by the
+      // brute-force check above on the next request.
+      context
+          .getAuthenticationSession()
+          .setAuthNote(AbstractUsernameFormAuthenticator.ATTEMPTED_USERNAME, user.getUsername());
     }
 
     String otp = MagicLink.trimToNull(params.getFirst(FORM_PARAM_OTP_CODE));
     if (otp == null && reviewLogin) {
-      startReviewLogin(context, user, review);
+      startReviewLogin(context, user);
     } else if (otp == null) {
       sendOtp(context, user);
+    } else if (reviewLogin) {
+      validateReviewOtp(context, user, otp, review);
     } else {
-      validateOtp(context, user, otp, reviewLogin ? review : null);
+      validateOtp(context, user, otp);
     }
   }
 
   /**
-   * Review account: nothing is emailed and no resend cooldown applies. A pending entry is kept as
-   * is (requesting again does not reset its attempt count); otherwise one is stored so attempts are
-   * counted exactly as for an emailed code.
+   * Review account: nothing is emailed and no resend cooldown applies. The pending entry only marks
+   * that a code was requested; it holds no code, so clearing the config takes effect at once.
+   * Attempts are counted in separate slots that a new request cannot reset.
    */
-  private void startReviewLogin(
-      AuthenticationFlowContext context, UserModel user, DirectGrantReviewAccount review) {
+  private void startReviewLogin(AuthenticationFlowContext context, UserModel user) {
     SingleUseObjectProvider store = context.getSession().singleUseObjects();
     String key = storeKey(context.getRealm(), user);
 
     if (store.get(key) == null) {
       Map<String, String> notes = new HashMap<>();
-      notes.put(NOTE_CODE, review.storedCode());
-      notes.put(NOTE_ATTEMPTS, "0");
+      notes.put(NOTE_REVIEW, "true");
       notes.put(NOTE_CREATED_AT, Integer.toString(Time.currentTime()));
       store.put(key, otpTtlSeconds(context), notes);
     }
@@ -188,12 +207,83 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
     challenge(context, ERROR_OTP_SENT, "An OTP code has been sent to your email.");
   }
 
+  /**
+   * Review account: each guess first reserves an attempt slot with {@link
+   * SingleUseObjectProvider#putIfAbsent} (atomic, cluster-wide), so parallel requests cannot get
+   * more than {@code max-attempts} guesses. Slots live {@link #REVIEW_ATTEMPT_WINDOW_SECONDS}
+   * whatever happens to the pending entry and are freed only by a successful login.
+   */
+  private void validateReviewOtp(
+      AuthenticationFlowContext context,
+      UserModel user,
+      String otp,
+      DirectGrantReviewAccount review) {
+    SingleUseObjectProvider store = context.getSession().singleUseObjects();
+    String key = storeKey(context.getRealm(), user);
+
+    if (store.get(key) == null) {
+      context.getEvent().error(Errors.EXPIRED_CODE);
+      failure(
+          context,
+          AuthenticationFlowError.EXPIRED_CODE,
+          Response.Status.UNAUTHORIZED,
+          ERROR_OTP_EXPIRED,
+          "The OTP code has expired or was never requested. Request a new code.");
+      return;
+    }
+
+    int maxAttempts = otpMaxAttempts(context);
+    boolean reserved = false;
+    for (int slot = 1; slot <= maxAttempts && !reserved; slot++) {
+      reserved = store.putIfAbsent(attemptKey(key, slot), REVIEW_ATTEMPT_WINDOW_SECONDS);
+    }
+    if (!reserved) {
+      log.warnf(
+          "Direct grant email OTP: review account locked (attempts) for user %s", user.getId());
+      context.getEvent().error(Errors.INVALID_USER_CREDENTIALS);
+      failure(
+          context,
+          AuthenticationFlowError.INVALID_CREDENTIALS,
+          Response.Status.UNAUTHORIZED,
+          ERROR_OTP_MAX_ATTEMPTS,
+          "Too many incorrect attempts. Request a new code.");
+      return;
+    }
+
+    if (!review.codeMatches(otp)) {
+      context.getEvent().error(Errors.INVALID_USER_CREDENTIALS);
+      failure(
+          context,
+          AuthenticationFlowError.INVALID_CREDENTIALS,
+          Response.Status.UNAUTHORIZED,
+          ERROR_INVALID_OTP,
+          "Invalid OTP code.");
+      return;
+    }
+
+    store.remove(key);
+    for (int slot = 1; slot <= maxAttempts; slot++) {
+      store.remove(attemptKey(key, slot));
+    }
+    log.infof("Direct grant email OTP: review account login for user %s", user.getId());
+    user.setEmailVerified(true);
+    context.setUser(user);
+    context.success();
+  }
+
+  private static String attemptKey(String key, int slot) {
+    return key + ".review-attempt." + slot;
+  }
+
   private void sendOtp(AuthenticationFlowContext context, UserModel user) {
     SingleUseObjectProvider store = context.getSession().singleUseObjects();
     String key = storeKey(context.getRealm(), user);
 
     Map<String, String> existing = store.get(key);
-    if (existing != null && withinResendCooldown(context, existing)) {
+    // A leftover review-account entry (email since removed from the list) sent no email.
+    if (existing != null
+        && !existing.containsKey(NOTE_REVIEW)
+        && withinResendCooldown(context, existing)) {
       log.debugf("OTP resend throttled for user %s", user.getId());
       challenge(
           context,
@@ -237,15 +327,7 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
     return MagicLink.sendOtpEmail(context.getSession(), user, code);
   }
 
-  /**
-   * @param review the review-account settings when {@code user} is a listed review account, else
-   *     {@code null}
-   */
-  private void validateOtp(
-      AuthenticationFlowContext context,
-      UserModel user,
-      String otp,
-      DirectGrantReviewAccount review) {
+  private void validateOtp(AuthenticationFlowContext context, UserModel user, String otp) {
     SingleUseObjectProvider store = context.getSession().singleUseObjects();
     String key = storeKey(context.getRealm(), user);
 
@@ -274,17 +356,11 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
       return;
     }
 
-    boolean valid;
-    if (review != null) {
-      // Only the configured code, even if an emailed code was pending before the email was listed.
-      valid = review.codeMatches(otp);
-    } else {
-      String expected = notes.get(NOTE_CODE);
-      valid =
-          expected != null
-              && MessageDigest.isEqual(
-                  expected.getBytes(StandardCharsets.UTF_8), otp.getBytes(StandardCharsets.UTF_8));
-    }
+    String expected = notes.get(NOTE_CODE);
+    boolean valid =
+        expected != null
+            && MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8), otp.getBytes(StandardCharsets.UTF_8));
 
     if (!valid) {
       // Re-put with the remaining lifetime instead of replace(): replace()
@@ -308,9 +384,6 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
     }
 
     store.remove(key);
-    if (review != null) {
-      log.infof("Direct grant email OTP: review account login for user %s", user.getId());
-    }
     user.setEmailVerified(true);
     context.setUser(user);
     context.success();

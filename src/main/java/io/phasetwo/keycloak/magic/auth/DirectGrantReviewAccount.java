@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import lombok.extern.jbosslog.JBossLog;
 
@@ -29,6 +30,8 @@ final class DirectGrantReviewAccount {
 
   private static final DirectGrantReviewAccount OFF = new DirectGrantReviewAccount(Set.of(), null);
 
+  private static final AtomicBoolean MISCONFIGURED_WARNED = new AtomicBoolean();
+
   private final Set<String> emails;
   private final byte[] code;
 
@@ -47,9 +50,14 @@ final class DirectGrantReviewAccount {
       return OFF;
     }
     if (rawCode.length() != codeLength || !rawCode.chars().allMatch(c -> c >= '0' && c <= '9')) {
-      log.warnf(
-          "Ignoring %s: the review code must be exactly %d digits; review accounts are off",
-          CONFIG_REVIEW_CODE, codeLength);
+      // Read on every direct grant request: warn once per JVM, then only at debug.
+      if (MISCONFIGURED_WARNED.compareAndSet(false, true)) {
+        log.warnf(
+            "Ignoring %s: the review code must be exactly %d digits; review accounts are off",
+            CONFIG_REVIEW_CODE, codeLength);
+      } else {
+        log.debugf("Ignoring %s: not %d digits", CONFIG_REVIEW_CODE, codeLength);
+      }
       return OFF;
     }
     return new DirectGrantReviewAccount(emails, rawCode.getBytes(StandardCharsets.UTF_8));
@@ -70,11 +78,6 @@ final class DirectGrantReviewAccount {
       return false;
     }
     return MessageDigest.isEqual(code, otp.getBytes(StandardCharsets.UTF_8));
-  }
-
-  /** The code to keep in the single-use store, so attempts are counted as for a sent code. */
-  String storedCode() {
-    return code == null ? null : new String(code, StandardCharsets.UTF_8);
   }
 
   private static Set<String> parseEmails(String raw) {
