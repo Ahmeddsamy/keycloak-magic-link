@@ -87,22 +87,36 @@ public class DirectGrantEmailOtpAuthenticatorFactory implements AuthenticatorFac
     maxAttempts.setType(ProviderConfigProperty.STRING_TYPE);
     maxAttempts.setName(DirectGrantEmailOtpAuthenticator.CONFIG_OTP_MAX_ATTEMPTS);
     maxAttempts.setLabel("Max verification attempts");
-    maxAttempts.setHelpText(
-        "Number of incorrect codes allowed before the OTP is invalidated.");
+    maxAttempts.setHelpText("Number of incorrect codes allowed before the OTP is invalidated.");
     maxAttempts.setDefaultValue(
         String.valueOf(DirectGrantEmailOtpAuthenticator.DEFAULT_OTP_MAX_ATTEMPTS));
 
     ProviderConfigProperty resendCooldown = new ProviderConfigProperty();
     resendCooldown.setType(ProviderConfigProperty.STRING_TYPE);
-    resendCooldown.setName(
-        DirectGrantEmailOtpAuthenticator.CONFIG_OTP_RESEND_COOLDOWN_SECONDS);
+    resendCooldown.setName(DirectGrantEmailOtpAuthenticator.CONFIG_OTP_RESEND_COOLDOWN_SECONDS);
     resendCooldown.setLabel("Resend cooldown (seconds)");
     resendCooldown.setHelpText(
         "Minimum time between OTP emails for the same user; throttles resend abuse.");
     resendCooldown.setDefaultValue(
         String.valueOf(DirectGrantEmailOtpAuthenticator.DEFAULT_OTP_RESEND_COOLDOWN_SECONDS));
 
-    return List.of(createUser, ttl, maxAttempts, resendCooldown);
+    ProviderConfigProperty reviewEmails = new ProviderConfigProperty();
+    reviewEmails.setType(ProviderConfigProperty.STRING_TYPE);
+    reviewEmails.setName(DirectGrantReviewAccount.CONFIG_REVIEW_EMAILS);
+    reviewEmails.setLabel("Review account emails");
+    reviewEmails.setHelpText(
+        "Comma-separated emails of app-store review accounts. For these no email is sent and only "
+            + "the review code is accepted. Off unless the review code is also set.");
+
+    ProviderConfigProperty reviewCode = new ProviderConfigProperty();
+    reviewCode.setType(ProviderConfigProperty.PASSWORD);
+    reviewCode.setName(DirectGrantReviewAccount.CONFIG_REVIEW_CODE);
+    reviewCode.setLabel("Review account code");
+    reviewCode.setHelpText(
+        "Fixed 6-digit code accepted for the review account emails. Treat it as a secret.");
+    reviewCode.setSecret(true);
+
+    return List.of(createUser, ttl, maxAttempts, resendCooldown, reviewEmails, reviewCode);
   }
 
   @Override

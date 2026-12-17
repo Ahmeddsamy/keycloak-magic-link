@@ -30,24 +30,28 @@ import org.keycloak.models.UserModel;
 import org.keycloak.representations.idm.OAuth2ErrorRepresentation;
 
 /**
- * Email OTP authenticator for the Direct Grant (Resource Owner Password Credentials) flow,
- * enabling fully native (non-browser) email OTP login for first-party mobile apps.
+ * Email OTP authenticator for the Direct Grant (Resource Owner Password Credentials) flow, enabling
+ * fully native (non-browser) email OTP login for first-party mobile apps.
  *
  * <p>Protocol (two calls to the token endpoint, both with {@code grant_type=password}):
  *
  * <ol>
- *   <li>{@code username=<email>} and no {@code otp} parameter: generates a one-time code,
- *       emails it to the user (creating the user first when force-create is enabled) and
- *       responds {@code 401} with OAuth error {@code otp_sent}.
- *   <li>{@code username=<email>&otp=<code>}: validates the code and, on success, issues
- *       tokens as a normal direct grant response.
+ *   <li>{@code username=<email>} and no {@code otp} parameter: generates a one-time code, emails it
+ *       to the user (creating the user first when force-create is enabled) and responds {@code 401}
+ *       with OAuth error {@code otp_sent}.
+ *   <li>{@code username=<email>&otp=<code>}: validates the code and, on success, issues tokens as a
+ *       normal direct grant response.
  * </ol>
  *
- * <p>Unlike the browser {@link EmailOtpAuthenticator}, the two requests share no
- * authentication session, so the code is kept in the {@link SingleUseObjectProvider}
- * (cluster-safe, TTL-bound) keyed by realm and user. Codes expire after a configurable
- * TTL, allow a bounded number of verification attempts, and resends are throttled by a
- * configurable cooldown.
+ * <p>Unlike the browser {@link EmailOtpAuthenticator}, the two requests share no authentication
+ * session, so the code is kept in the {@link SingleUseObjectProvider} (cluster-safe, TTL-bound)
+ * keyed by realm and user. Codes expire after a configurable TTL, allow a bounded number of
+ * verification attempts, and resends are throttled by a configurable cooldown.
+ *
+ * <p>App-store review accounts ({@link DirectGrantReviewAccount}): for emails listed in {@code
+ * ext-direct-grant-otp-review-emails} no email is sent, no resend cooldown applies, and only the
+ * fixed {@code ext-direct-grant-otp-review-code} is accepted. Attempts are counted and the code is
+ * invalidated after the configured maximum exactly as for an emailed code.
  */
 @JBossLog
 public class DirectGrantEmailOtpAuthenticator implements Authenticator {
@@ -146,12 +150,42 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
       return;
     }
 
+    DirectGrantReviewAccount review = reviewAccount(context);
+    boolean reviewLogin = review.isReviewEmail(user.getEmail());
+    if (reviewLogin) {
+      context.getEvent().detail(DirectGrantReviewAccount.EVENT_DETAIL_REVIEW_ACCOUNT, "true");
+    }
+
     String otp = MagicLink.trimToNull(params.getFirst(FORM_PARAM_OTP_CODE));
-    if (otp == null) {
+    if (otp == null && reviewLogin) {
+      startReviewLogin(context, user, review);
+    } else if (otp == null) {
       sendOtp(context, user);
     } else {
-      validateOtp(context, user, otp);
+      validateOtp(context, user, otp, reviewLogin ? review : null);
     }
+  }
+
+  /**
+   * Review account: nothing is emailed and no resend cooldown applies. A pending entry is kept as
+   * is (requesting again does not reset its attempt count); otherwise one is stored so attempts are
+   * counted exactly as for an emailed code.
+   */
+  private void startReviewLogin(
+      AuthenticationFlowContext context, UserModel user, DirectGrantReviewAccount review) {
+    SingleUseObjectProvider store = context.getSession().singleUseObjects();
+    String key = storeKey(context.getRealm(), user);
+
+    if (store.get(key) == null) {
+      Map<String, String> notes = new HashMap<>();
+      notes.put(NOTE_CODE, review.storedCode());
+      notes.put(NOTE_ATTEMPTS, "0");
+      notes.put(NOTE_CREATED_AT, Integer.toString(Time.currentTime()));
+      store.put(key, otpTtlSeconds(context), notes);
+    }
+
+    log.infof("Direct grant email OTP: review account, no email sent for user %s", user.getId());
+    challenge(context, ERROR_OTP_SENT, "An OTP code has been sent to your email.");
   }
 
   private void sendOtp(AuthenticationFlowContext context, UserModel user) {
@@ -180,7 +214,7 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
     }
     store.put(key, otpTtlSeconds(context), notes);
 
-    boolean sent = MagicLink.sendOtpEmail(context.getSession(), user, code);
+    boolean sent = sendOtpEmail(context, user, code);
     if (!sent) {
       store.remove(key);
       log.errorf("Failed to send OTP email for user %s", user.getId());
@@ -198,7 +232,20 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
     challenge(context, ERROR_OTP_SENT, "An OTP code has been sent to your email.");
   }
 
-  private void validateOtp(AuthenticationFlowContext context, UserModel user, String otp) {
+  /** Emails the code; overridable in tests. */
+  protected boolean sendOtpEmail(AuthenticationFlowContext context, UserModel user, String code) {
+    return MagicLink.sendOtpEmail(context.getSession(), user, code);
+  }
+
+  /**
+   * @param review the review-account settings when {@code user} is a listed review account, else
+   *     {@code null}
+   */
+  private void validateOtp(
+      AuthenticationFlowContext context,
+      UserModel user,
+      String otp,
+      DirectGrantReviewAccount review) {
     SingleUseObjectProvider store = context.getSession().singleUseObjects();
     String key = storeKey(context.getRealm(), user);
 
@@ -227,19 +274,24 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
       return;
     }
 
-    String expected = notes.get(NOTE_CODE);
-    boolean valid =
-        expected != null
-            && MessageDigest.isEqual(
-                expected.getBytes(StandardCharsets.UTF_8), otp.getBytes(StandardCharsets.UTF_8));
+    boolean valid;
+    if (review != null) {
+      // Only the configured code, even if an emailed code was pending before the email was listed.
+      valid = review.codeMatches(otp);
+    } else {
+      String expected = notes.get(NOTE_CODE);
+      valid =
+          expected != null
+              && MessageDigest.isEqual(
+                  expected.getBytes(StandardCharsets.UTF_8), otp.getBytes(StandardCharsets.UTF_8));
+    }
 
     if (!valid) {
       // Re-put with the remaining lifetime instead of replace(): replace()
       // does not guarantee the original per-entry TTL is preserved across
       // store implementations, which could leave a code valid indefinitely.
       int createdAt = Integer.parseInt(notes.getOrDefault(NOTE_CREATED_AT, "0"));
-      long remaining =
-          Math.max(1, otpTtlSeconds(context) - (Time.currentTime() - createdAt));
+      long remaining = Math.max(1, otpTtlSeconds(context) - (Time.currentTime() - createdAt));
       Map<String, String> updated = new HashMap<>(notes);
       updated.put(NOTE_ATTEMPTS, Integer.toString(attempts + 1));
       store.remove(key);
@@ -256,6 +308,9 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
     }
 
     store.remove(key);
+    if (review != null) {
+      log.infof("Direct grant email OTP: review account login for user %s", user.getId());
+    }
     user.setEmailVerified(true);
     context.setUser(user);
     context.success();
@@ -291,6 +346,11 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
     return Time.currentTime() - createdAt < otpResendCooldownSeconds(context);
   }
 
+  private DirectGrantReviewAccount reviewAccount(AuthenticationFlowContext context) {
+    AuthenticatorConfigModel config = context.getAuthenticatorConfig();
+    return DirectGrantReviewAccount.from(config == null ? null : config.getConfig(), OTP_LENGTH);
+  }
+
   private boolean isForceCreate(AuthenticationFlowContext context) {
     return is(context, CREATE_NONEXISTENT_USER_CONFIG_PROPERTY, false);
   }
@@ -304,7 +364,8 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
   }
 
   private int otpResendCooldownSeconds(AuthenticationFlowContext context) {
-    return configInt(context, CONFIG_OTP_RESEND_COOLDOWN_SECONDS, DEFAULT_OTP_RESEND_COOLDOWN_SECONDS);
+    return configInt(
+        context, CONFIG_OTP_RESEND_COOLDOWN_SECONDS, DEFAULT_OTP_RESEND_COOLDOWN_SECONDS);
   }
 
   private int configInt(AuthenticationFlowContext context, String name, int defaultValue) {
