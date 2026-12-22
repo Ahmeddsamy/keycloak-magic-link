@@ -34,12 +34,23 @@ public final class MobileNumbers {
   private static final String INTERNATIONAL_PREFIX = "00";
   private static final Pattern DIGITS = Pattern.compile("^\\d+$");
 
-  private static final SortedSet<String> REGIONS =
-      Collections.unmodifiableSortedSet(new TreeSet<>(UTIL.getSupportedRegions()));
+  /**
+   * Regions left out of agent sign-in by product decision: not listed, not accepted by any
+   * country setting (including {@code *}), and their numbers are rejected.
+   */
+  public static final Set<String> EXCLUDED_REGIONS = Set.of("IL");
+
+  private static final SortedSet<String> REGIONS = buildRegions();
+
+  private static SortedSet<String> buildRegions() {
+    SortedSet<String> regions = new TreeSet<>(UTIL.getSupportedRegions());
+    regions.removeAll(EXCLUDED_REGIONS);
+    return Collections.unmodifiableSortedSet(regions);
+  }
 
   private MobileNumbers() {}
 
-  /** Every ISO 3166-1 alpha-2 region with a numbering plan, sorted. */
+  /** Every ISO 3166-1 alpha-2 region with a numbering plan, sorted, minus {@link #EXCLUDED_REGIONS}. */
   public static SortedSet<String> regions() {
     return REGIONS;
   }
@@ -142,6 +153,7 @@ public final class MobileNumbers {
     String region = UTIL.getRegionCodeForNumber(number);
     return region != null
         && !isSharedRuleRegion(region)
+        && !EXCLUDED_REGIONS.contains(region)
         && MOBILE_TYPES.contains(UTIL.getNumberType(number));
   }
 

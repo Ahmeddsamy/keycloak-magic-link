@@ -58,6 +58,9 @@ class MobileNumbersTest {
         "'+44 7400', null, null", // too short
         "'+999 123456789', null, null", // unassigned code
         "'+800 1234 5678', null, null", // non-geographic
+        "'+972 50 123 4567', null, null", // Israel: excluded region
+        "'050 123 4567', IL, null",
+        "'+970 59 123 4567', null, +970591234567", // Palestine stays
         "'+44abc', null, null",
         "'', null, null",
       })
@@ -113,6 +116,11 @@ class MobileNumbersTest {
     assertTrue(MobileNumbers.regions().size() > 200);
     assertTrue(MobileNumbers.regions().containsAll(List.of("SA", "EG", "ET", "NP", "GB", "US")));
     assertFalse(MobileNumbers.regions().contains("001"));
+    assertFalse(MobileNumbers.regions().contains("IL"));
+    assertTrue(MobileNumbers.regions().contains("PS"));
+    assertEquals(244, MobileNumbers.regions().size());
+    assertNull(MobileNumbers.region("IL"));
+    assertNull(MobileNumbers.regionOf("+972501234567"));
     assertEquals("GB", MobileNumbers.region(" gb "));
     assertNull(MobileNumbers.region("XX"));
     assertEquals("+966", MobileNumbers.dialCode("SA"));
