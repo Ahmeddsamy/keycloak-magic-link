@@ -1,7 +1,10 @@
 package io.phasetwo.keycloak.magic.otp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -10,6 +13,7 @@ import org.junit.jupiter.api.Test;
 class PhoneOtpSenderTest {
 
   private static final String PHONE = "+966501234567";
+  private static final String ETHIOPIA = "+251911234567";
 
   /** Fails WhatsApp and/or SMS with a configurable failure; succeeds otherwise. */
   private static final class FakeService implements OtpService {
@@ -49,7 +53,14 @@ class PhoneOtpSenderTest {
   private static OtpSendResult send(FakeService service, boolean isResend)
       throws OtpProviderException {
     return new PhoneOtpSender(service, true)
-        .send(PHONE, OtpChannel.WHATSAPP, OtpChannel.SMS, isResend, "en", 4, 5);
+        .send(PHONE, OtpChannel.WHATSAPP, OtpChannel.SMS, true, isResend, "en", 4, 5);
+  }
+
+  /** A number in a WhatsApp-only country (not an SMS country). */
+  private static OtpSendResult sendWhatsappOnly(FakeService service, boolean isResend)
+      throws OtpProviderException {
+    return new PhoneOtpSender(service, true)
+        .send(ETHIOPIA, OtpChannel.WHATSAPP, OtpChannel.SMS, false, isResend, "en", 4, 5);
   }
 
   @Test
@@ -64,7 +75,7 @@ class PhoneOtpSenderTest {
     FakeService service = new FakeService(null);
     OtpSendResult result =
         new PhoneOtpSender(service, false)
-            .send(PHONE, OtpChannel.WHATSAPP, OtpChannel.SMS, false, "en", 4, 5);
+            .send(PHONE, OtpChannel.WHATSAPP, OtpChannel.SMS, true, false, "en", 4, 5);
     assertEquals(OtpChannel.SMS, result.channel());
     assertEquals(List.of(OtpChannel.SMS), service.sends);
   }
@@ -140,6 +151,7 @@ class PhoneOtpSenderTest {
                           PHONE,
                           isResend ? OtpChannel.WHATSAPP : OtpChannel.SMS,
                           OtpChannel.SMS,
+                          true,
                           isResend,
                           "en",
                           4,
@@ -147,5 +159,74 @@ class PhoneOtpSenderTest {
       assertEquals(OtpProviderFailure.UNAVAILABLE, e.failure());
       assertEquals(List.of(OtpChannel.SMS), service.sends);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // WhatsApp-only countries: never SMS
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void whatsappOnlyCountriesGetTheFirstCodeAndEveryResendByWhatsapp() throws Exception {
+    for (boolean isResend : List.of(false, true)) {
+      FakeService service = new FakeService(null);
+      assertEquals(OtpChannel.WHATSAPP, sendWhatsappOnly(service, isResend).channel());
+      assertEquals(List.of(OtpChannel.WHATSAPP), service.sends);
+    }
+  }
+
+  @Test
+  void whatsappOnlyCountriesNeverFallBackToSms() {
+    List<OtpProviderException> failures =
+        List.of(
+            new OtpProviderException(OtpProviderFailure.CHANNEL_UNAVAILABLE),
+            new OtpProviderException(OtpProviderFailure.MISCONFIGURED),
+            new OtpProviderException(OtpProviderFailure.UNAVAILABLE, 500, "req"),
+            new OtpProviderException(OtpProviderFailure.UNAVAILABLE),
+            new OtpProviderException(OtpProviderFailure.INVALID_RECIPIENT));
+    for (OtpProviderException failure : failures) {
+      for (boolean isResend : List.of(false, true)) {
+        FakeService service = FakeService.failingWhatsapp(failure);
+        OtpProviderException e =
+            assertThrows(OtpProviderException.class, () -> sendWhatsappOnly(service, isResend));
+        assertSame(failure, e);
+        assertEquals(List.of(OtpChannel.WHATSAPP), service.sends, "no SMS abroad");
+      }
+    }
+  }
+
+  @Test
+  void whatsappOnlyCountriesGetNothingWhileWhatsappHasNoTemplate() {
+    FakeService service = new FakeService(null);
+    OtpProviderException e =
+        assertThrows(
+            OtpProviderException.class,
+            () ->
+                new PhoneOtpSender(service, false)
+                    .send(ETHIOPIA, OtpChannel.WHATSAPP, OtpChannel.SMS, false, false, "en", 4, 5));
+    assertEquals(OtpProviderFailure.CHANNEL_UNAVAILABLE, e.failure());
+    assertTrue(PhoneOtpSender.isWhatsappRejection(e));
+    assertEquals(List.of(), service.sends);
+  }
+
+  @Test
+  void aWhatsappRejectionIsARefusalOrAnAnsweredServerErrorNotATimeout() {
+    assertTrue(
+        PhoneOtpSender.isWhatsappRejection(
+            new OtpProviderException(OtpProviderFailure.CHANNEL_UNAVAILABLE)));
+    assertTrue(
+        PhoneOtpSender.isWhatsappRejection(
+            new OtpProviderException(OtpProviderFailure.MISCONFIGURED)));
+    assertTrue(
+        PhoneOtpSender.isWhatsappRejection(
+            new OtpProviderException(OtpProviderFailure.UNAVAILABLE, 500, null)));
+    assertFalse(
+        PhoneOtpSender.isWhatsappRejection(
+            new OtpProviderException(OtpProviderFailure.UNAVAILABLE)));
+    assertFalse(
+        PhoneOtpSender.isWhatsappRejection(
+            new OtpProviderException(OtpProviderFailure.NO_CREDIT)));
+    assertFalse(
+        PhoneOtpSender.isWhatsappRejection(
+            new OtpProviderException(OtpProviderFailure.INVALID_RECIPIENT)));
   }
 }

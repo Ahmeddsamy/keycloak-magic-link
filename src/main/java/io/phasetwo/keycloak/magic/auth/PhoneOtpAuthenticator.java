@@ -1,5 +1,7 @@
 package io.phasetwo.keycloak.magic.auth;
 
+import io.phasetwo.keycloak.magic.auth.util.MobileNumbers;
+import io.phasetwo.keycloak.magic.auth.util.PhoneCountries;
 import io.phasetwo.keycloak.magic.auth.util.PhoneOtpSendLimits;
 import io.phasetwo.keycloak.magic.auth.util.PhoneSupport;
 import io.phasetwo.keycloak.magic.auth.util.SingleUseCounterStore;
@@ -41,7 +43,10 @@ import org.keycloak.sessions.AuthenticationSessionModel;
  * <p>Security properties:
  *
  * <ul>
- *   <li>Only Saudi/Egyptian mobiles (same rules as the backend and the app).
+ *   <li>Only mobiles of the allowed countries: Saudi/Egyptian numbers by the shared rules (same
+ *       as the backend and the app), others by libphonenumber (valid, mobile line type).
+ *   <li>SMS only for the SMS countries (Saudi Arabia, Egypt): every other country gets WhatsApp
+ *       only, resends included, and never an SMS fallback.
  *   <li>No junk accounts: a user is created only after the code passed.
  *   <li>Agents only: an existing account without the configured role (e.g. a receiver who added a
  *       phone in the app) is refused on the phone page, before any code is sent. This tells such a
@@ -52,7 +57,8 @@ import org.keycloak.sessions.AuthenticationSessionModel;
  *   <li>Per code: {@code max-attempts} tries, then the code is burned. Wrong codes go through
  *       {@code failureChallenge}, so realm brute-force protection counts them.
  *   <li>Per phone (any browser, any node): hourly/daily send caps in the cluster store.
- *   <li>Escalating resend cooldown; resends go by SMS; WhatsApp rejection falls back to SMS.
+ *   <li>Escalating resend cooldown; in SMS countries resends go by SMS and a WhatsApp rejection
+ *       falls back to SMS.
  *   <li>Logs carry only the masked phone, the failure class and the provider request id.
  * </ul>
  */
@@ -87,6 +93,8 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   static final String MSG_PROVIDER_UNAVAILABLE = "phoneOtpProviderUnavailable";
   static final String MSG_LOGIN_FAILED = "phoneOtpLoginFailed";
   static final String MSG_NOT_AGENT = "phoneOtpNotAgent";
+  static final String MSG_INVALID_MOBILE = "phoneOtpInvalidMobile";
+  static final String MSG_WHATSAPP_UNAVAILABLE = "phoneOtpWhatsappUnavailable";
 
   private static final String EVENT_DETAIL_CHANNEL = "otp_channel";
   private static final String EVENT_DETAIL_OUTCOME = "otp_outcome";
@@ -99,6 +107,8 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   private static final String REFUSAL_IP_KEY_SALT = "ext-phone-otp:refused-from:v1:";
 
   private PhoneOtpSettings settings = PhoneOtpSettings.from(null);
+  // Language of the current request's pages (country names on the phone page).
+  private Locale pageLocale = Locale.ENGLISH;
 
   // ---------------------------------------------------------------------------
   // Flow entry points
@@ -107,6 +117,7 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   @Override
   public void authenticate(AuthenticationFlowContext context) {
     settings = PhoneOtpSettings.from(context.getAuthenticatorConfig());
+    pageLocale = resolveLocale(context);
     // A refresh never re-sends: with a phone noted, show the code page again.
     if (note(context, NOTE_PHONE) == null) {
       context.challenge(phoneForm(context, null, null, null));
@@ -118,6 +129,7 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   @Override
   public void action(AuthenticationFlowContext context) {
     settings = PhoneOtpSettings.from(context.getAuthenticatorConfig());
+    pageLocale = resolveLocale(context);
     MultivaluedMap<String, String> form = context.getHttpRequest().getDecodedFormParameters();
 
     if (form.containsKey(FORM_PARAM_BACK)) {
@@ -140,18 +152,11 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   // ---------------------------------------------------------------------------
 
   private void submitPhone(AuthenticationFlowContext context, String countryIso, String raw) {
-    // The number decides (SA and EG mobiles never overlap); the optional country field is only a
-    // fallback for older pages that still post one.
-    SupportedMobile.Country selected = SupportedMobile.detect(raw);
-    if (selected == null) selected = SupportedMobile.Country.fromIso(countryIso);
-    if (selected == null || !settings.allowedCountries().contains(selected)) {
-      selected = settings.defaultCountry();
-    }
-    String phone = SupportedMobile.normalize(raw, selected);
-    SupportedMobile.Country country = SupportedMobile.countryOf(phone);
-    if (phone == null || !settings.allowedCountries().contains(country)) {
+    String selected = selectedCountry(countryIso, raw);
+    String phone = MobileNumbers.normalize(raw, selected);
+    if (phone == null || !settings.isAllowed(MobileNumbers.regionOf(phone))) {
       context.getEvent().error(Errors.INVALID_INPUT);
-      context.challenge(phoneForm(context, MSG_INVALID_PHONE, selected, raw));
+      context.challenge(phoneForm(context, invalidPhoneMessage(), selected, raw));
       return;
     }
     // Optional (off by default): an IP that already collected many refusals is slowed down for
@@ -175,6 +180,26 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   }
 
   /**
+   * The country a national (no {@code +}/{@code 00}) number is read in. Saudi and Egyptian mobiles
+   * never overlap, so between those two the number decides (as before, when the page had only
+   * them); a country picked on the page wins otherwise ({@code 050…} is a UAE mobile with AE
+   * picked). International input carries its own country whatever this returns.
+   */
+  private String selectedCountry(String countryIso, String raw) {
+    String posted = MobileNumbers.region(countryIso);
+    if (posted != null && !settings.isAllowed(posted)) posted = null;
+    if (posted == null || SupportedMobile.Country.fromIso(posted) != null) {
+      SupportedMobile.Country detected = SupportedMobile.detect(raw);
+      if (detected != null && settings.isAllowed(detected.name())) return detected.name();
+    }
+    return posted != null ? posted : settings.defaultCountry();
+  }
+
+  private String invalidPhoneMessage() {
+    return settings.onlySharedRuleCountries() ? MSG_INVALID_PHONE : MSG_INVALID_MOBILE;
+  }
+
+  /**
    * "Not registered as a delivery agent". A refusal counts like a send against the number's
    * hourly/daily caps (and, when configured, the client IP's refusal caps), so the answer can't be
    * used as a free, unthrottled lookup of customer numbers.
@@ -183,7 +208,7 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
       AuthenticationFlowContext context,
       String phone,
       UserModel existing,
-      SupportedMobile.Country selected,
+      String selected,
       String raw) {
     PhoneOtpSendLimits perNumber = limits(context);
     long wait = perNumber.retryAfterSeconds(phone);
@@ -202,7 +227,7 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   private void rateLimitedOnPhonePage(
       AuthenticationFlowContext context,
       long waitSeconds,
-      SupportedMobile.Country selected,
+      String selected,
       String raw) {
     context.getEvent().detail(EVENT_DETAIL_OUTCOME, "rate_limited").error(Errors.SLOW_DOWN);
     LoginFormsProvider form = basePhoneForm(context, selected, raw);
@@ -258,7 +283,8 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
       return;
     }
 
-    OtpConfig otpConfig = OtpConfig.fromEnv();
+    OtpConfig otpConfig = otpConfig();
+    boolean smsAllowed = settings.smsAllowed(MobileNumbers.regionOf(phone));
     OtpSendResult sent;
     try {
       sent =
@@ -267,6 +293,7 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
                   phone,
                   settings.primaryChannel(),
                   settings.resendChannel(),
+                  smsAllowed,
                   isResend,
                   locale(context),
                   settings.codeLength(),
@@ -278,7 +305,12 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
       context.getEvent().detail(EVENT_DETAIL_OUTCOME, "failed:" + e.failure());
       if (e.failure() == OtpProviderFailure.INVALID_RECIPIENT) {
         clearNotes(context);
-        context.challenge(phoneForm(context, MSG_INVALID_PHONE, null, null));
+        context.challenge(phoneForm(context, invalidPhoneMessage(), null, null));
+        return;
+      }
+      // WhatsApp-only country: WhatsApp can't deliver to this number and SMS is never tried.
+      if (!smsAllowed && PhoneOtpSender.isWhatsappRejection(e)) {
+        sendFailed(context, isResend, error(MSG_WHATSAPP_UNAVAILABLE), e);
         return;
       }
       sendFailed(context, isResend, error(MSG_PROVIDER_UNAVAILABLE), e);
@@ -437,7 +469,7 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   private Response phoneForm(
       AuthenticationFlowContext context,
       String fieldError,
-      SupportedMobile.Country selected,
+      String selected,
       String typed) {
     LoginFormsProvider form = basePhoneForm(context, selected, typed);
     if (fieldError != null) form.addError(new FormMessage(FORM_PARAM_PHONE, fieldError));
@@ -445,17 +477,27 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   }
 
   private LoginFormsProvider basePhoneForm(
-      AuthenticationFlowContext context, SupportedMobile.Country selected, String typed) {
-    SupportedMobile.Country country = selected == null ? settings.defaultCountry() : selected;
+      AuthenticationFlowContext context, String selected, String typed) {
+    String country = selected == null ? settings.defaultCountry() : selected;
     LoginFormsProvider form =
-        context
-            .form()
+        countryAttributes(context.form(), country)
             .setExecution(context.getExecution().getId())
-            .setAttribute("allowedCountries", settings.allowedCountryCodes())
-            .setAttribute("selectedCountry", country.name())
             .setAttribute("codeLength", settings.codeLength());
     if (typed != null) form.setAttribute("phoneInput", typed);
     return form;
+  }
+
+  /**
+   * The phone page's countries: {@code allowedCountries} (ISO codes, SA and EG first),
+   * {@code countries} (code, dial code, localized name, example, sorted for the page's language),
+   * {@code selectedCountry} and {@code smsCountries}.
+   */
+  private LoginFormsProvider countryAttributes(LoginFormsProvider form, String selected) {
+    List<String> codes = settings.allowedCountryCodes();
+    return form.setAttribute("allowedCountries", codes)
+        .setAttribute("countries", PhoneCountries.options(codes, pageLocale))
+        .setAttribute("smsCountries", List.copyOf(settings.smsCountries()))
+        .setAttribute("selectedCountry", selected);
   }
 
   private Response codeForm(AuthenticationFlowContext context, PageError pageError) {
@@ -469,6 +511,10 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
             .setAttribute(
                 "channel",
                 OtpChannel.fromConfig(note(context, NOTE_CHANNEL), OtpChannel.SMS).configValue())
+            // What the resend button sends with: SMS ("Send by SMS instead") or, for a
+            // WhatsApp-only country, WhatsApp again ("Resend code").
+            .setAttribute("resendChannel", resendChannel(phone).configValue())
+            .setAttribute("whatsappOnly", !settings.smsAllowed(MobileNumbers.regionOf(phone)))
             .setAttribute("codeLength", settings.codeLength())
             .setAttribute("codeUsable", note(context, NOTE_CHECK_CODE) != null)
             .setAttribute("attemptsRemaining", attemptsRemaining(context))
@@ -480,6 +526,16 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
+
+  /** The channel the next resend to {@code phone} will use (as {@link PhoneOtpSender} picks it). */
+  private OtpChannel resendChannel(String phone) {
+    OtpChannel channel = settings.resendChannelFor(MobileNumbers.regionOf(phone));
+    boolean smsAllowed = settings.smsAllowed(MobileNumbers.regionOf(phone));
+    if (smsAllowed && channel == OtpChannel.WHATSAPP && !otpConfig().whatsappReady()) {
+      return OtpChannel.SMS;
+    }
+    return channel;
+  }
 
   private long resendWaitSeconds(AuthenticationFlowContext context) {
     int sentAt = intNote(context, NOTE_SENT_AT);
@@ -536,8 +592,18 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
     return OtpServiceFactory.get();
   }
 
-  private static String locale(AuthenticationFlowContext context) {
+  /** Overridable for tests. */
+  protected OtpConfig otpConfig() {
+    return OtpConfig.fromEnv();
+  }
+
+  private static Locale resolveLocale(AuthenticationFlowContext context) {
     Locale locale = context.getSession().getContext().resolveLocale(context.getUser());
+    return locale == null ? Locale.ENGLISH : locale;
+  }
+
+  private static String locale(AuthenticationFlowContext context) {
+    Locale locale = resolveLocale(context);
     return locale != null && LOCALE_AR.equals(locale.getLanguage()) ? LOCALE_AR : LOCALE_EN;
   }
 
@@ -566,9 +632,7 @@ public class PhoneOtpAuthenticator extends UsernamePasswordForm {
 
   @Override
   protected Response createLoginForm(LoginFormsProvider form) {
-    return form.setAttribute("allowedCountries", settings.allowedCountryCodes())
-        .setAttribute("selectedCountry", settings.defaultCountry().name())
-        .createForm(PHONE_FORM);
+    return countryAttributes(form, settings.defaultCountry()).createForm(PHONE_FORM);
   }
 
   @Override

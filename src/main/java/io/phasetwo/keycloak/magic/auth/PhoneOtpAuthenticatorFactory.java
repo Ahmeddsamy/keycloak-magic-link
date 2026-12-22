@@ -68,7 +68,7 @@ public class PhoneOtpAuthenticatorFactory implements AuthenticatorFactory {
 
   @Override
   public String getHelpText() {
-    return "Sign in with a code sent to a Saudi or Egyptian mobile (WhatsApp, SMS fallback).";
+    return "Sign in with a code sent to a mobile number (WhatsApp; SMS fallback in SMS countries).";
   }
 
   @Override
@@ -96,9 +96,14 @@ public class PhoneOtpAuthenticatorFactory implements AuthenticatorFactory {
         list(
             PhoneOtpSettings.CHANNEL,
             "Primary channel",
-            "Channel for the first code. WhatsApp falls back to SMS if rejected.",
+            "Channel for the first code in SMS countries (WhatsApp falls back to SMS if"
+                + " rejected). Other countries always get WhatsApp.",
             "whatsapp"),
-        list(PhoneOtpSettings.RESEND_CHANNEL, "Resend channel", "Channel for every resend.", "sms"),
+        list(
+            PhoneOtpSettings.RESEND_CHANNEL,
+            "Resend channel",
+            "Channel for every resend in SMS countries. Other countries resend by WhatsApp.",
+            "sms"),
         property(
             PhoneOtpSettings.CODE_LENGTH,
             ProviderConfigProperty.STRING_TYPE,
@@ -146,14 +151,23 @@ public class PhoneOtpAuthenticatorFactory implements AuthenticatorFactory {
             PhoneOtpSettings.ALLOWED_COUNTRIES,
             ProviderConfigProperty.STRING_TYPE,
             "Allowed countries",
-            "Comma-separated ISO codes; only SA and EG are supported.",
+            "Comma-separated ISO codes (e.g. EG,SA), or * / ALL for every country. Saudi and"
+                + " Egyptian numbers use the shared Parcelo rules, others must be valid mobiles.",
             PhoneOtpSettings.DEFAULT_ALLOWED_COUNTRIES),
+        property(
+            PhoneOtpSettings.SMS_COUNTRIES,
+            ProviderConfigProperty.STRING_TYPE,
+            "SMS countries",
+            "Comma-separated ISO codes whose numbers may get SMS (first send, resends and the"
+                + " WhatsApp fallback). Every other country is WhatsApp-only: resends go by"
+                + " WhatsApp and a failed WhatsApp send is reported, never retried by SMS.",
+            PhoneOtpSettings.DEFAULT_SMS_COUNTRIES),
         property(
             PhoneOtpSettings.DEFAULT_COUNTRY,
             ProviderConfigProperty.STRING_TYPE,
             "Default country",
             "Country preselected on the phone page.",
-            "SA"));
+            PhoneOtpSettings.DEFAULT_DEFAULT_COUNTRY));
   }
 
   private static ProviderConfigProperty property(

@@ -2,15 +2,17 @@ package io.phasetwo.keycloak.magic.auth;
 
 import static io.phasetwo.keycloak.magic.MagicLink.CREATE_NONEXISTENT_USER_CONFIG_PROPERTY;
 
-import io.phasetwo.keycloak.magic.auth.util.SupportedMobile;
+import io.phasetwo.keycloak.magic.auth.util.MobileNumbers;
 import io.phasetwo.keycloak.magic.otp.OtpChannel;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
 import org.keycloak.models.AuthenticatorConfigModel;
 
 /** The {@code ext-phone-otp-*} authenticator config, parsed with safe defaults. */
@@ -27,8 +29,9 @@ record PhoneOtpSettings(
     int maxSendsPerPhoneDay,
     int refusalsPerIpHour,
     int refusalsPerIpDay,
-    Set<SupportedMobile.Country> allowedCountries,
-    SupportedMobile.Country defaultCountry) {
+    Set<String> allowedCountries,
+    Set<String> smsCountries,
+    String defaultCountry) {
 
   static final String ROLE = "ext-phone-otp-role";
   static final String REQUIRE_ROLE = "ext-phone-otp-require-role";
@@ -43,6 +46,7 @@ record PhoneOtpSettings(
   static final String REFUSALS_PER_IP_DAY = "ext-phone-otp-refusal-ip-per-day";
   static final String ALLOWED_COUNTRIES = "ext-phone-otp-allowed-countries";
   static final String DEFAULT_COUNTRY = "ext-phone-otp-default-country";
+  static final String SMS_COUNTRIES = "ext-phone-otp-sms-countries";
 
   static final String DEFAULT_ROLE = "agent";
   static final int DEFAULT_CODE_LENGTH = 4;
@@ -57,7 +61,14 @@ record PhoneOtpSettings(
   // Per-IP refusal caps are off unless configured: they need real client IPs (Keycloak's
   // KC_PROXY_TRUSTED_ADDRESSES set to the proxy range), or one shared/spoofed IP breaks them.
   static final int REFUSAL_IP_CAP_OFF = 0;
+  // The legacy value: only Saudi Arabia and Egypt until the realm config says otherwise.
   static final String DEFAULT_ALLOWED_COUNTRIES = "EG,SA";
+  // SMS is only paid for (and only has sender IDs) in these countries; everyone else gets
+  // WhatsApp only, resends included, and never an SMS fallback.
+  static final String DEFAULT_SMS_COUNTRIES = "EG,SA";
+  static final String DEFAULT_DEFAULT_COUNTRY = "SA";
+  /** Country-list value meaning every country with a numbering plan. */
+  static final Set<String> ALL_COUNTRIES_VALUES = Set.of("*", "ALL");
 
   static PhoneOtpSettings from(AuthenticatorConfigModel model) {
     Map<String, String> config =
@@ -66,13 +77,12 @@ record PhoneOtpSettings(
     if (codeLength < MIN_CODE_LENGTH || codeLength > MAX_CODE_LENGTH) {
       codeLength = DEFAULT_CODE_LENGTH;
     }
-    Set<SupportedMobile.Country> allowed = countries(config.get(ALLOWED_COUNTRIES));
-    SupportedMobile.Country defaultCountry =
-        SupportedMobile.Country.fromIso(config.get(DEFAULT_COUNTRY));
+    Set<String> allowed = countries(config.get(ALLOWED_COUNTRIES), DEFAULT_ALLOWED_COUNTRIES);
+    String defaultCountry = MobileNumbers.region(config.get(DEFAULT_COUNTRY));
     if (defaultCountry == null || !allowed.contains(defaultCountry)) {
       defaultCountry =
-          allowed.contains(SupportedMobile.Country.SA)
-              ? SupportedMobile.Country.SA
+          allowed.contains(DEFAULT_DEFAULT_COUNTRY)
+              ? DEFAULT_DEFAULT_COUNTRY
               : allowed.iterator().next();
     }
     return new PhoneOtpSettings(
@@ -90,7 +100,31 @@ record PhoneOtpSettings(
         intValue(config, REFUSALS_PER_IP_HOUR, REFUSAL_IP_CAP_OFF),
         intValue(config, REFUSALS_PER_IP_DAY, REFUSAL_IP_CAP_OFF),
         allowed,
+        countries(config.get(SMS_COUNTRIES), DEFAULT_SMS_COUNTRIES),
         defaultCountry);
+  }
+
+  /** True when sign-in is open to numbers of {@code region} (ISO code). */
+  boolean isAllowed(String region) {
+    return region != null && allowedCountries.contains(region);
+  }
+
+  /**
+   * True when codes for {@code region} may go by SMS (first send, resend and the WhatsApp
+   * fallback). Every other country is WhatsApp-only.
+   */
+  boolean smsAllowed(String region) {
+    return region != null && smsCountries.contains(region);
+  }
+
+  /** Channel of every resend to {@code region}: the configured one, or WhatsApp when SMS isn't. */
+  OtpChannel resendChannelFor(String region) {
+    return smsAllowed(region) ? resendChannel : OtpChannel.WHATSAPP;
+  }
+
+  /** True when only Saudi Arabia and/or Egypt are allowed (the legacy phone page and message). */
+  boolean onlySharedRuleCountries() {
+    return allowedCountries.stream().allMatch(c -> c.equals("SA") || c.equals("EG"));
   }
 
   /**
@@ -106,19 +140,34 @@ record PhoneOtpSettings(
     return refusalsPerIpHour > 0 || refusalsPerIpDay > 0;
   }
 
-  /** Allowed countries as ISO codes in a stable order, for the phone form. */
+  /**
+   * Allowed countries as ISO codes in a stable order (Saudi Arabia, Egypt, then the rest
+   * alphabetically by code), for the phone form.
+   */
   List<String> allowedCountryCodes() {
-    return allowedCountries.stream().map(Enum::name).sorted(Collections.reverseOrder()).toList();
+    List<String> result = new ArrayList<>();
+    for (String first : List.of("SA", "EG")) {
+      if (allowedCountries.contains(first)) result.add(first);
+    }
+    allowedCountries.stream().filter(c -> !result.contains(c)).forEach(result::add);
+    return result;
   }
 
-  private static Set<SupportedMobile.Country> countries(String value) {
-    Set<SupportedMobile.Country> result = EnumSet.noneOf(SupportedMobile.Country.class);
-    String source = value == null || value.isBlank() ? DEFAULT_ALLOWED_COUNTRIES : value;
+  /**
+   * Parses a comma-separated ISO list. {@code *} / {@code ALL} means every country with a
+   * numbering plan; unknown codes are skipped; nothing usable means {@code fallback}.
+   */
+  private static Set<String> countries(String value, String fallback) {
+    String source = value == null || value.isBlank() ? fallback : value;
+    SortedSet<String> result = new TreeSet<>();
     for (String part : source.split(",")) {
-      SupportedMobile.Country country = SupportedMobile.Country.fromIso(part);
-      if (country != null) result.add(country);
+      String trimmed = part.trim().toUpperCase(Locale.ROOT);
+      if (ALL_COUNTRIES_VALUES.contains(trimmed)) return MobileNumbers.regions();
+      String region = MobileNumbers.region(trimmed);
+      if (region != null) result.add(region);
     }
-    return result.isEmpty() ? EnumSet.allOf(SupportedMobile.Country.class) : result;
+    if (result.isEmpty()) return countries(fallback, fallback);
+    return Collections.unmodifiableSortedSet(result);
   }
 
   private static List<Integer> cooldowns(String value) {

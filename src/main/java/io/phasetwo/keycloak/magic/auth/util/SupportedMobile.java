@@ -3,9 +3,10 @@ package io.phasetwo.keycloak.magic.auth.util;
 import java.util.regex.Pattern;
 
 /**
- * Saudi Arabia and Egypt mobile numbers — the only numbers Parcelo sends codes to. Java mirror of
- * {@code @repo/shared-types} {@code phone.ts}; tested against the shared {@code
- * supported-mobile.json} vectors so Keycloak, the backend and the app agree.
+ * Saudi Arabia and Egypt mobile numbers: the exact rules Parcelo applies to these two countries
+ * (local formats, trunk-0 mistakes, mobile prefixes). Java mirror of {@code @repo/shared-types}
+ * {@code phone.ts}; tested against the shared {@code supported-mobile.json} vectors so Keycloak,
+ * the backend and the app agree. Every other country goes through {@link MobileNumbers}.
  */
 public final class SupportedMobile {
 
@@ -68,6 +69,11 @@ public final class SupportedMobile {
       }
     }
     return out.toString();
+  }
+
+  /** {@code raw} with ASCII digits and without separators (spaces, bidi marks, punctuation). */
+  static String clean(String raw) {
+    return SEPARATORS.matcher(toAsciiDigits(raw)).replaceAll("");
   }
 
   /**
