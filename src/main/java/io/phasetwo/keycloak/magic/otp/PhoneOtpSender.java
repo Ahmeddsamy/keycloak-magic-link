@@ -6,15 +6,24 @@ import lombok.extern.jbosslog.JBossLog;
 
 /**
  * Channel policy (same as the backend facade): the first code goes over the primary channel
- * (WhatsApp), every resend over the resend channel (SMS), and a send rejected because the channel
- * isn't available falls back to SMS silently. The page then shows the channel actually used.
+ * (WhatsApp), every resend over the resend channel (SMS), and a WhatsApp send that fails because
+ * the channel isn't available, is misconfigured or the provider is unreachable (5xx, timeout,
+ * network error) falls back to SMS silently, once. The page then shows the channel actually used,
+ * and the fallback counts as a single send for the resend cooldown and the send caps.
  */
 @JBossLog
 public final class PhoneOtpSender {
 
-  /** Failures where SMS may still work. INVALID_RECIPIENT is excluded: SMS would fail the same. */
+  /**
+   * Failures where SMS may still work. UNAVAILABLE is included because Cequens answers a generic
+   * HTTP 500 for a number that isn't on WhatsApp while SMS to it is accepted. INVALID_RECIPIENT is
+   * excluded (SMS would fail the same), as are credit, credential and unexpected-response failures.
+   */
   private static final Set<OtpProviderFailure> FALLBACK_FAILURES =
-      EnumSet.of(OtpProviderFailure.CHANNEL_UNAVAILABLE, OtpProviderFailure.MISCONFIGURED);
+      EnumSet.of(
+          OtpProviderFailure.CHANNEL_UNAVAILABLE,
+          OtpProviderFailure.MISCONFIGURED,
+          OtpProviderFailure.UNAVAILABLE);
 
   private final OtpService service;
   private final boolean whatsappReady;
