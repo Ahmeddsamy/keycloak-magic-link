@@ -4,6 +4,8 @@
 <#assign pageTint = "background-image:linear-gradient(rgba(55,105,72,0.06),rgba(55,105,72,0.06));">
 <#assign codeTint = "background-image:linear-gradient(rgba(113,172,138,0.12),rgba(113,172,138,0.12));">
 <#assign logoTile = "background-image:linear-gradient(#F3F6F4,#F3F6F4);">
+<#-- Notification previews join the text of neighbouring cells; an invisible space keeps the code a separate word. -->
+<#assign gap = "<span style=\"font-size:0;line-height:0;\">&nbsp;</span>">
 <#assign dir = msg("otpDirection")>
 <#assign align = (dir == "rtl")?then("right", "left")>
 <#assign font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Tahoma,Arial,sans-serif">
@@ -25,7 +27,7 @@
           <table role="presentation" cellpadding="0" cellspacing="0" border="0" dir="ltr">
             <tr>
               <td style="vertical-align:middle;padding-right:7px;"><img src="https://agent.parcelo.ai/favicon-192x192.png" width="40" height="40" alt="" style="display:block;border:0;padding:5px;border-radius:10px;${logoTile?no_esc}"></td>
-              <td style="vertical-align:middle;font-family:${font?no_esc};font-size:24px;font-weight:700;color:#2E503F;">Parcelo</td>
+              <td style="vertical-align:middle;font-family:${font?no_esc};font-size:24px;font-weight:700;color:#2E503F;">Parcelo${gap?no_esc}</td>
             </tr>
           </table>
         </td></tr>
@@ -34,7 +36,7 @@
           <p style="margin:0 0 24px;font-size:16px;line-height:26px;color:#414651;">${msg("otpIntro")}</p>
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
             <tr><td align="center" bgcolor="#FFFFFF" style="background-color:#FFFFFF;${codeTint?no_esc}border-radius:12px;padding:24px 8px;">
-              <span dir="ltr" style="font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:38px;line-height:44px;font-weight:700;letter-spacing:8px;color:#2E503F;white-space:nowrap;">${code}</span>
+              ${gap?no_esc}<span dir="ltr" style="font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:38px;line-height:44px;font-weight:700;letter-spacing:8px;color:#2E503F;white-space:nowrap;">${code}</span>${gap?no_esc}
             </td></tr>
           </table>
           <#if expiryMinutes??>
@@ -46,7 +48,7 @@
             </td></tr>
           </table>
         </td></tr>
-        <tr><td align="center" style="padding-top:20px;font-family:${font?no_esc};font-size:13px;line-height:20px;color:#535862;">${msg("otpFooter")}</td></tr>
+        <tr><td align="center" style="padding-top:20px;font-family:${font?no_esc};font-size:13px;line-height:20px;color:#535862;">${gap?no_esc}${msg("otpFooter")}</td></tr>
       </table>
     </td></tr>
   </table>

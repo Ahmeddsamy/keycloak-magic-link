@@ -27,13 +27,18 @@ class OtpEmailTemplateTest {
   private static final Path ROOT = Path.of("src/main/resources/theme-resources");
   private static final String CODE = "048213";
 
-  private static String render(String kind, String lang, String minutes) throws Exception {
+  private static Properties messages(String lang) throws Exception {
     Properties messages = new Properties();
     try (var in =
         Files.newBufferedReader(
             ROOT.resolve("messages/messages_" + lang + ".properties"), StandardCharsets.UTF_8)) {
       messages.load(in);
     }
+    return messages;
+  }
+
+  private static String render(String kind, String lang, String minutes) throws Exception {
+    Properties messages = messages(lang);
     Configuration cfg = new Configuration(Configuration.VERSION_2_3_32);
     cfg.setDirectoryForTemplateLoading(new File(ROOT.toFile(), "templates/" + kind));
     cfg.setDefaultEncoding("UTF-8");
@@ -86,5 +91,27 @@ class OtpEmailTemplateTest {
   @Test
   void arabicIsRightToLeft() throws Exception {
     assertTrue(render("html", "ar", "5").contains("<html dir=\"rtl\" lang=\"ar\">"));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"en,048213 is your Parcelo sign-in code", "ar,048213 هو رمز تسجيل الدخول إلى Parcelo"})
+  void subjectStartsWithTheCode(String lang, String subject) throws Exception {
+    // Same parameters as MagicLink.sendOtpEmail: realm, client, code.
+    Object[] params = {"parcelo", "app", CODE};
+    assertEquals(
+        subject, new MessageFormat(messages(lang).getProperty("otpSubject")).format(params));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"en", "ar"})
+  void codeIsASeparateWordWhenAPreviewJoinsTheCells(String lang) throws Exception {
+    String text =
+        render("html", lang, "5")
+            .replaceAll("(?s)<(head|div|h1|p|strong)\\b.*?</\\1>", "")
+            .replaceAll(">\\s+", ">")
+            .replaceAll("\\s+<", "<")
+            .replaceAll("<[^>]*>", "")
+            .replace("&nbsp;", " ");
+    assertTrue(Pattern.compile("Parcelo\\s+" + CODE + "\\s").matcher(text).find(), text);
   }
 }
