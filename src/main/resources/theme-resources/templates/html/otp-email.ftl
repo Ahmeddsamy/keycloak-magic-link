@@ -16,12 +16,12 @@
   <meta name="supported-color-schemes" content="light">
   <title>${msg("otpHeading")}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#FFFFFF;-webkit-text-size-adjust:100%;">
+<body style="margin:0;padding:0;background-color:#FFFFFF;${pageTint?no_esc}-webkit-text-size-adjust:100%;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;"><#if expiryMinutes??>${msg("otpExpiry", expiryMinutes)} </#if>${msg("otpNeverShare")}</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF" dir="${dir}" style="background-color:#FFFFFF;${pageTint?no_esc}">
-    <tr><td align="center" style="padding:40px 16px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" dir="${dir}">
+    <tr><td align="center" style="padding:35px 16px 40px;">
       <table role="presentation" width="480" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:480px;">
-        <tr><td align="center" style="padding-bottom:24px;">
+        <tr><td align="center" style="padding-bottom:19px;">
           <table role="presentation" cellpadding="0" cellspacing="0" border="0" dir="ltr">
             <tr>
               <td style="vertical-align:middle;padding-right:7px;"><img src="https://agent.parcelo.ai/favicon-192x192.png" width="40" height="40" alt="" style="display:block;border:0;padding:5px;border-radius:10px;${logoTile?no_esc}"></td>
