@@ -1,4 +1,49 @@
-<#import "template.ftl" as layout>
-<@layout.emailLayout>
-${kcSanitize(msg("otpBodyHtml", realmName, code))?no_esc}
-</@layout.emailLayout>
+<#-- Sign-in code email. Tables and inline styles only: mail apps ignore most other CSS. -->
+<#assign dir = msg("otpDirection")>
+<#assign align = (dir == "rtl")?then("right", "left")>
+<#assign font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Tahoma,Arial,sans-serif">
+<!DOCTYPE html>
+<html dir="${dir}" lang="${msg("otpLang")}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="supported-color-schemes" content="light">
+  <title>${msg("otpHeading")}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F3F6F4;-webkit-text-size-adjust:100%;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;"><#if expiryMinutes??>${msg("otpExpiry", expiryMinutes)} </#if>${msg("otpNeverShare")}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F3F6F4" dir="${dir}">
+    <tr><td align="center" style="padding:40px 16px;">
+      <table role="presentation" width="480" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:480px;">
+        <tr><td align="center" style="padding-bottom:24px;">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" dir="ltr">
+            <tr>
+              <td style="vertical-align:middle;padding-right:12px;"><img src="https://agent.parcelo.ai/favicon-192x192.png" width="40" height="40" alt="" style="display:block;border:0;"></td>
+              <td style="vertical-align:middle;font-family:${font?no_esc};font-size:24px;font-weight:700;color:#2E503F;">Parcelo</td>
+            </tr>
+          </table>
+        </td></tr>
+        <tr><td bgcolor="#FFFFFF" style="background-color:#FFFFFF;border:1px solid #E1E8E4;border-radius:16px;padding:36px 28px;font-family:${font?no_esc};text-align:${align};">
+          <h1 style="margin:0 0 8px;font-size:24px;line-height:32px;font-weight:700;color:#181D27;">${msg("otpHeading")}</h1>
+          <p style="margin:0 0 24px;font-size:16px;line-height:26px;color:#414651;">${msg("otpIntro")}</p>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+            <tr><td align="center" bgcolor="#EEF5F1" style="background-color:#EEF5F1;border-radius:12px;padding:24px 8px;">
+              <span dir="ltr" style="font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:38px;line-height:44px;font-weight:700;letter-spacing:8px;color:#2E503F;white-space:nowrap;">${code}</span>
+            </td></tr>
+          </table>
+          <#if expiryMinutes??>
+          <p style="margin:16px 0 0;font-size:15px;line-height:24px;color:#414651;text-align:center;">${msg("otpExpiry", expiryMinutes)}</p>
+          </#if>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;">
+            <tr><td style="border-top:1px solid #E1E8E4;padding-top:20px;font-family:${font?no_esc};font-size:14px;line-height:22px;color:#535862;text-align:${align};">
+              <strong style="color:#181D27;">${msg("otpNeverShare")}</strong><br>${msg("otpIgnore")}
+            </td></tr>
+          </table>
+        </td></tr>
+        <tr><td align="center" style="padding-top:20px;font-family:${font?no_esc};font-size:13px;line-height:20px;color:#535862;">${msg("otpFooter")}</td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>

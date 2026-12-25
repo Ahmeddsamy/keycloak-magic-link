@@ -367,6 +367,12 @@ public class MagicLink {
   }
 
   public static boolean sendOtpEmail(KeycloakSession session, UserModel user, String code) {
+    return sendOtpEmail(session, user, code, null);
+  }
+
+  /** Emails the code. The email states the expiry only when {@code ttlSeconds} is known. */
+  public static boolean sendOtpEmail(
+      KeycloakSession session, UserModel user, String code, Long ttlSeconds) {
     RealmModel realm = session.getContext().getRealm();
     ClientModel client = session.getContext().getClient();
     try {
@@ -377,6 +383,9 @@ public class MagicLink {
       List<Object> subjAttr = ImmutableList.of(realmName, clientName);
       Map<String, Object> bodyAttr = Maps.newHashMap();
       bodyAttr.put("code", code);
+      if (ttlSeconds != null && ttlSeconds >= 60) {
+        bodyAttr.put("expiryMinutes", Long.toString(ttlSeconds / 60));
+      }
       emailTemplateProvider
           .setRealm(realm)
           .setUser(user)

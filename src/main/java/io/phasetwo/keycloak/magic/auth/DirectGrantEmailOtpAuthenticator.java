@@ -324,7 +324,8 @@ public class DirectGrantEmailOtpAuthenticator implements Authenticator {
 
   /** Emails the code; overridable in tests. */
   protected boolean sendOtpEmail(AuthenticationFlowContext context, UserModel user, String code) {
-    return MagicLink.sendOtpEmail(context.getSession(), user, code);
+    return MagicLink.sendOtpEmail(
+        context.getSession(), user, code, (long) otpTtlSeconds(context));
   }
 
   private void validateOtp(AuthenticationFlowContext context, UserModel user, String otp) {
