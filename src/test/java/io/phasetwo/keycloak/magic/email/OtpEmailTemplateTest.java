@@ -16,6 +16,7 @@ import java.text.MessageFormat;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -68,6 +69,18 @@ class OtpEmailTemplateTest {
   @Test
   void leavesOutTheExpiryWhenUnknown() throws Exception {
     assertFalse(render("html", "en", null).contains("expires in"));
+  }
+
+  @Test
+  void solidBackgroundsAreWhiteSoDarkModeStaysClean() throws Exception {
+    String mail = render("html", "en", "5");
+    var solid = Pattern.compile("(?:bgcolor=\"|background-color:)(#\\w+)").matcher(mail);
+    int found = 0;
+    while (solid.find()) {
+      assertEquals("#FFFFFF", solid.group(1));
+      found++;
+    }
+    assertTrue(found > 0);
   }
 
   @Test

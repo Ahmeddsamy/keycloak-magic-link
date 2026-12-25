@@ -1,4 +1,9 @@
 <#-- Sign-in code email. Tables and inline styles only: mail apps ignore most other CSS. -->
+<#-- Dark mode: mail apps recolour solid pale backgrounds to a muddy grey but turn white into a clean dark.
+     So backgrounds are white, and the green tints are see-through gradients, which are left alone. -->
+<#assign pageTint = "background-image:linear-gradient(rgba(55,105,72,0.06),rgba(55,105,72,0.06));">
+<#assign codeTint = "background-image:linear-gradient(rgba(113,172,138,0.12),rgba(113,172,138,0.12));">
+<#assign logoTile = "background-image:linear-gradient(#F3F6F4,#F3F6F4);">
 <#assign dir = msg("otpDirection")>
 <#assign align = (dir == "rtl")?then("right", "left")>
 <#assign font = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Tahoma,Arial,sans-serif">
@@ -11,15 +16,15 @@
   <meta name="supported-color-schemes" content="light">
   <title>${msg("otpHeading")}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#F3F6F4;-webkit-text-size-adjust:100%;">
+<body style="margin:0;padding:0;background-color:#FFFFFF;-webkit-text-size-adjust:100%;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;"><#if expiryMinutes??>${msg("otpExpiry", expiryMinutes)} </#if>${msg("otpNeverShare")}</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F3F6F4" dir="${dir}">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF" dir="${dir}" style="background-color:#FFFFFF;${pageTint?no_esc}">
     <tr><td align="center" style="padding:40px 16px;">
       <table role="presentation" width="480" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:480px;">
         <tr><td align="center" style="padding-bottom:24px;">
           <table role="presentation" cellpadding="0" cellspacing="0" border="0" dir="ltr">
             <tr>
-              <td style="vertical-align:middle;padding-right:12px;"><img src="https://agent.parcelo.ai/favicon-192x192.png" width="40" height="40" alt="" style="display:block;border:0;"></td>
+              <td style="vertical-align:middle;padding-right:7px;"><img src="https://agent.parcelo.ai/favicon-192x192.png" width="40" height="40" alt="" style="display:block;border:0;padding:5px;border-radius:10px;${logoTile?no_esc}"></td>
               <td style="vertical-align:middle;font-family:${font?no_esc};font-size:24px;font-weight:700;color:#2E503F;">Parcelo</td>
             </tr>
           </table>
@@ -28,7 +33,7 @@
           <h1 style="margin:0 0 8px;font-size:24px;line-height:32px;font-weight:700;color:#181D27;">${msg("otpHeading")}</h1>
           <p style="margin:0 0 24px;font-size:16px;line-height:26px;color:#414651;">${msg("otpIntro")}</p>
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-            <tr><td align="center" bgcolor="#EEF5F1" style="background-color:#EEF5F1;border-radius:12px;padding:24px 8px;">
+            <tr><td align="center" bgcolor="#FFFFFF" style="background-color:#FFFFFF;${codeTint?no_esc}border-radius:12px;padding:24px 8px;">
               <span dir="ltr" style="font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:38px;line-height:44px;font-weight:700;letter-spacing:8px;color:#2E503F;white-space:nowrap;">${code}</span>
             </td></tr>
           </table>
